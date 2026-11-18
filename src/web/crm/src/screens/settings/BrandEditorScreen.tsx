@@ -5,6 +5,7 @@ import { Btn, useToast } from '../../components/ui';
 import { api, type BrandItem, type BrandKb, type BrandPayType, type BrandProduct, type BrandRequisites, type EridRecord } from '../../services/api';
 
 type Tab = 'main' | 'product' | 'rules' | 'terms';
+type ListKey = 'usp' | 'allowed' | 'forbidden' | 'mentions';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'main', label: 'Основная информация' },
@@ -112,6 +113,7 @@ export default function BrandEditorScreen({ brandId, onClose, onOpenRegistry }: 
   const [tagDraft, setTagDraft] = useState('');
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [galleryFor, setGalleryFor] = useState<number | null>(null);
+  const [listFocus, setListFocus] = useState<{ key: ListKey; index: number } | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -129,6 +131,13 @@ export default function BrandEditorScreen({ brandId, onClose, onOpenRegistry }: 
   }, [brandId]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    if (!listFocus) return;
+    const input = document.querySelector<HTMLInputElement>(`[data-list-key="${listFocus.key}"][data-list-index="${listFocus.index}"]`);
+    input?.focus();
+    setListFocus(null);
+  }, [listFocus]);
 
   const put = (patch: Partial<Draft>) => setDraft(prev => prev ? { ...prev, ...patch } : prev);
   const putKb = (patch: Partial<BrandKb>) => setDraft(prev => prev ? { ...prev, kb: { ...prev.kb, ...patch } } : prev);
@@ -233,22 +242,41 @@ export default function BrandEditorScreen({ brandId, onClose, onOpenRegistry }: 
       .catch(() => toast('err', 'Не удалось создать запрос маркировки'));
   };
 
-  const listEditor = (key: 'usp' | 'allowed' | 'forbidden' | 'mentions', addLabel: string, addCls: string, icon: React.ReactNode) => {
+  const listEditor = (key: ListKey, addLabel: string, addCls: string, icon: React.ReactNode) => {
     if (!draft) return null;
     const items = draft.kb[key];
+    const addItem = (index: number, approvedIndex?: number) => {
+      const nextItems = items.map((item, itemIndex) => itemIndex === approvedIndex ? item.trim() : item);
+      nextItems.splice(index, 0, '');
+      putKb({ [key]: nextItems });
+      setListFocus({ key, index });
+    };
     return (
       <>
         {items.map((v, i) => (
           <div key={i} className="group flex items-center gap-2">
             {icon}
-            <input value={v} onChange={e => putKb({ [key]: items.map((x, j) => j === i ? e.target.value : x) })} placeholder="Новый пункт" className={rowInputCls} />
+            <input
+              value={v}
+              data-list-key={key}
+              data-list-index={i}
+              onChange={e => putKb({ [key]: items.map((x, j) => j === i ? e.target.value : x) })}
+              onKeyDown={e => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (!e.currentTarget.value.trim()) return;
+                addItem(i + 1, i);
+              }}
+              placeholder="Новый пункт"
+              className={rowInputCls}
+            />
             <button type="button" onClick={() => putKb({ [key]: items.filter((_, j) => j !== i) })} aria-label="Удалить пункт"
               className="w-7 h-7 rounded-[7px] text-gray-400 flex items-center justify-center opacity-40 group-hover:opacity-100 hover:!text-red-600 hover:!bg-red-50 transition-all shrink-0">
               <X size={12} />
             </button>
           </div>
         ))}
-        <button type="button" onClick={() => putKb({ [key]: [...items, ''] })} className={'mt-1.5 h-[30px] px-0 text-[13.5px] font-bold self-start ' + addCls}>{addLabel}</button>
+        <button type="button" onClick={() => addItem(items.length)} className={'mt-1.5 h-[30px] px-0 text-[13.5px] font-bold self-start ' + addCls}>{addLabel}</button>
       </>
     );
   };

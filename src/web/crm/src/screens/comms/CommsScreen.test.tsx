@@ -1,7 +1,7 @@
-import { render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CommsScreen from './CommsScreen';
-import { api, type CommunicationAccountAvailability } from '../../services/api';
+import { api, type CommunicationAccountAvailability, type CommunicationChannelItem, type DealMessageItem } from '../../services/api';
 
 vi.mock('../../services/api', async () => {
   const actual = await vi.importActual<typeof import('../../services/api')>('../../services/api');
@@ -10,6 +10,7 @@ vi.mock('../../services/api', async () => {
     api: {
       getCommunicationAccountAvailability: vi.fn(),
       getCommunications: vi.fn(),
+      getCreatorMessages: vi.fn(),
     },
   };
 });
@@ -25,6 +26,38 @@ function availability(overrides: Partial<CommunicationAccountAvailability> = {})
   };
 }
 
+function channel(overrides: Partial<CommunicationChannelItem> = {}): CommunicationChannelItem {
+  return {
+    id: '31',
+    deal_id: null,
+    author_id: '31',
+    author_name: 'Автор',
+    author_handle: '@author',
+    platform: 'instagram',
+    deal_title: null,
+    stage: null,
+    last_message: 'Диалог начат',
+    last_message_time: '2026-11-18T12:00:00Z',
+    unread_count: 0,
+    is_archived: false,
+    channel_type: 'instagram',
+    ...overrides,
+  };
+}
+
+function incomingMessage(): DealMessageItem {
+  return {
+    id: 91,
+    account_id: '31',
+    sender_type: 'creator',
+    text: 'Ответ автора',
+    is_read: false,
+    created_at: '2026-11-18T12:01:00Z',
+    channel_type: 'instagram',
+    external_message_id: 'ig-100',
+  };
+}
+
 function renderScreen() {
   return render(<CommsScreen deals={[]} user={null} onOpenSettings={vi.fn()} />);
 }
@@ -32,6 +65,11 @@ function renderScreen() {
 beforeEach(() => {
   Object.defineProperty(Element.prototype, 'scrollTo', { value: vi.fn(), writable: true });
   mockedApi.getCommunications.mockResolvedValue([]);
+  mockedApi.getCreatorMessages.mockResolvedValue([]);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('CommsScreen Instagram availability', () => {
@@ -52,5 +90,34 @@ describe('CommsScreen Instagram availability', () => {
     await screen.findByText('Нет активных чатов');
     expect(screen.queryByText('Не добавлен ни один Instagram-аккаунт. История сообщений доступна только для просмотра.')).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText('Сообщение для …')).toBeEnabled();
+  });
+});
+
+describe('CommsScreen incoming messages', () => {
+  it('shows a new author reply in the list and open chat without reloading', async () => {
+    vi.useFakeTimers();
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCommunications.mockResolvedValue([channel()]);
+    renderScreen();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getAllByText('@author').length).toBeGreaterThan(0);
+
+    mockedApi.getCommunications.mockResolvedValue([
+      channel({
+        last_message: 'Ответ автора',
+        last_message_time: '2026-11-18T12:01:00Z',
+        unread_count: 1,
+      }),
+    ]);
+    mockedApi.getCreatorMessages.mockResolvedValue([incomingMessage()]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+
+    expect(screen.getAllByText('Ответ автора')).toHaveLength(2);
   });
 });

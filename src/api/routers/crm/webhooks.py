@@ -17,15 +17,17 @@ from src.api.dependencies import get_db
 from src.api.services.communication_domain import (
     CommunicationServiceError,
     add_activity,
+    create_channel,
     ensure_active_thread,
     ensure_legacy_thread,
+    get_or_create_thread,
     has_working_sender,
     lock_user,
 )
 from src.api.services.crm_helpers import detect_media_type
 from src.config.config import MEDIA_DIR, Settings
 from src.db.database import Database
-from src.db.models import Account, ChannelIdentity, CreatorMessage, Deal, SenderAccount, User
+from src.db.models import Account, ChannelIdentity, CreatorMessage, Deal, SenderAccount
 from src.utils.url_security import is_allowed_destination
 
 logger = logging.getLogger(__name__)
@@ -139,23 +141,62 @@ async def inbound_webhook(
     return {"status": "ok"}
 
 
+def _normalize_inbound_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(payload)
+    for key in ("data", "message"):
+        nested = normalized.get(key)
+        if isinstance(nested, dict):
+            normalized.update(nested)
+    return normalized
+
+
+def _clean_instagram_login(value: Any) -> str:
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        return ""
+    return str(value).lstrip("@").strip().lower()
+
+
+def _message_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
 async def process_inbound_event(
     db: Database, payload: dict[str, Any], settings: Settings
 ) -> None:
+    payload = _normalize_inbound_payload(payload)
     raw_handle = (
         payload.get("sender")
         or payload.get("handle")
         or payload.get("username")
         or payload.get("from")
+        or payload.get("author")
         or payload.get("login")
     )
-    handle_clean = str(raw_handle or "").lstrip("@").strip().lower()
-    reply_text = payload.get("text") or payload.get("message") or payload.get("content")
+    handle_clean = _clean_instagram_login(raw_handle)
+    raw_receiver = (
+        payload.get("account_login")
+        or payload.get("recipient")
+        or payload.get("receiver")
+        or payload.get("to")
+    )
+    if raw_receiver is None and any(
+        payload.get(key) is not None for key in ("sender", "handle", "username", "from", "author")
+    ):
+        raw_receiver = payload.get("login")
+    receiver_clean = _clean_instagram_login(raw_receiver)
+    reply_text = _message_text(
+        payload.get("text") or payload.get("message") or payload.get("content")
+    )
     external_message_id = (
         payload.get("id")
         or payload.get("message_id")
         or payload.get("external_id")
     )
+    if isinstance(external_message_id, (dict, list)):
+        return
     status = str(payload.get("status") or "").lower()
     if status in ("sent", "delivered", "failed"):
         if not external_message_id:
@@ -175,6 +216,9 @@ async def process_inbound_event(
                     .values(is_read=True, delivery_status="sent")
                 )
             await session.commit()
+        return
+    direction = str(payload.get("direction") or "").lower()
+    if direction in {"out", "outgoing", "outbound"}:
         return
     if not handle_clean or not external_message_id:
         return
@@ -235,6 +279,8 @@ async def process_inbound_event(
             filename = Path(remote_url).name
         if remote_url:
             break
+    if reply_text is None and remote_url is None:
+        return
     if remote_url:
         media_url, media_name, media_type = await _save_webhook_media(
             remote_url, filename or "file", settings
@@ -254,23 +300,35 @@ async def process_inbound_event(
         if account is None:
             logger.warning("Inbound webhook: account %s not found", handle_clean)
             return
-        last_msg_stmt = (
-            select(CreatorMessage.user_id)
-            .where(CreatorMessage.account_id == account.id)
-            .order_by(CreatorMessage.created_at.desc())
-            .limit(1)
-        )
-        user_id = (await session.execute(last_msg_stmt)).scalar_one_or_none()
-        if user_id is None:
-            user_stmt = (
-                select(User.id)
-                .where(User.is_active.is_(True))
-                .order_by(User.id.asc())
-                .limit(1)
+        sender: SenderAccount | None = None
+        if receiver_clean:
+            sender = await session.scalar(
+                select(SenderAccount)
+                .where(
+                    SenderAccount.platform == "instagram",
+                    SenderAccount.normalized_login == receiver_clean,
+                    SenderAccount.deleted_at.is_(None),
+                )
+                .limit(1),
             )
-            user_id = (await session.execute(user_stmt)).scalar_one_or_none()
-        if user_id is None:
-            return
+            if sender is None:
+                logger.warning("Inbound webhook: sender account %s not found", receiver_clean)
+                return
+            user_id = sender.user_id
+        else:
+            user_ids = list((await session.execute(
+                select(CreatorMessage.user_id)
+                .where(CreatorMessage.account_id == account.id)
+                .distinct()
+                .limit(2),
+            )).scalars().all())
+            if len(user_ids) != 1:
+                logger.warning(
+                    "Inbound webhook: ambiguous author account_id=%s; recipient login is required",
+                    account.id,
+                )
+                return
+            user_id = user_ids[0]
         await lock_user(session, user_id)
         duplicate_stmt = (
             select(CreatorMessage.id)
@@ -293,30 +351,55 @@ async def process_inbound_event(
             .order_by(Deal.updated_at.desc())
             .limit(1),
         )
-        thread = await ensure_legacy_thread(
-            session,
-            user_id=user_id,
-            author_account_id=account.id,
-            deal=deal,
-        )
-        channel = None
-        sender = None
-        if thread is not None:
-            channel = await session.get(ChannelIdentity, thread.channel_identity_id)
-            sender = await session.get(SenderAccount, channel.sender_account_id) if channel is not None else None
-        elif await has_working_sender(session, user_id, "instagram"):
-            try:
-                channel, thread, sender = await ensure_active_thread(
+        channel: ChannelIdentity | None = None
+        thread = None
+        if sender is not None:
+            channel = await session.scalar(
+                select(ChannelIdentity)
+                .where(
+                    ChannelIdentity.user_id == user_id,
+                    ChannelIdentity.sender_account_id == sender.id,
+                    ChannelIdentity.author_account_id == account.id,
+                    ChannelIdentity.platform == "instagram",
+                    ChannelIdentity.deleted_at.is_(None),
+                    ChannelIdentity.status != "replaced",
+                )
+                .order_by(ChannelIdentity.updated_at.desc(), ChannelIdentity.id.desc())
+                .limit(1),
+            )
+            if channel is not None:
+                thread = await get_or_create_thread(session, channel, deal)
+            elif sender.status == "ok":
+                channel, thread = await create_channel(
                     session,
                     user_id=user_id,
-                    author_account=account,
+                    author_account_id=account.id,
+                    sender=sender,
                     deal=deal,
-                    platform="instagram",
                 )
-            except CommunicationServiceError:
-                channel = None
-                thread = None
-                sender = None
+        else:
+            thread = await ensure_legacy_thread(
+                session,
+                user_id=user_id,
+                author_account_id=account.id,
+                deal=deal,
+            )
+            if thread is not None:
+                channel = await session.get(ChannelIdentity, thread.channel_identity_id)
+                sender = await session.get(SenderAccount, channel.sender_account_id) if channel is not None else None
+            elif await has_working_sender(session, user_id, "instagram"):
+                try:
+                    channel, thread, sender = await ensure_active_thread(
+                        session,
+                        user_id=user_id,
+                        author_account=account,
+                        deal=deal,
+                        platform="instagram",
+                    )
+                except CommunicationServiceError:
+                    channel = None
+                    thread = None
+                    sender = None
         message = CreatorMessage(
             user_id=user_id,
             account_id=account.id,
@@ -353,3 +436,9 @@ async def process_inbound_event(
                 created_at=message.created_at,
             )
         await session.commit()
+        logger.info(
+            "Inbound Instagram message saved: user_id=%s account_id=%s message_id=%s",
+            user_id,
+            account.id,
+            message.id,
+        )

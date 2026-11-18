@@ -2,7 +2,7 @@ import { Archive, Building2, Check, ChevronDown, ChevronRight, CreditCard, Downl
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, ErrorState, Select, SkeletonLines } from '../../components/kit';
 import { Avatar, Btn, Modal, SidePanel, useToast } from '../../components/ui';
-import { userName, api,
+import { api,
   normalizeSocial,
   type BrandItem,
   type CreatorImportPreview,
@@ -10,9 +10,11 @@ import { userName, api,
   type EridRecord,
   type PublicationItem,
   type ShortlistItem,
+  type SimilarSearchItem,
   type SubscriptionStatusInfo,
 } from '../../services/api';
 import { planTitle } from '../pricing/planMeta';
+import ProfileCard from './ProfileCard';
 import type { Social } from '../../data';
 import InstagramAccounts from './InstagramAccounts';
 import { downloadXlsx } from '../../services/spreadsheet';
@@ -43,8 +45,7 @@ type AuthorRow = {
   soc: Social;
   followers: number | null;
   er: number | null;
-  geo: string;
-  src: string;
+  searchQuery: string;
   inShort: boolean;
 };
 
@@ -72,15 +73,7 @@ const fmtDate = (iso: string): string => {
   return isNaN(d.getTime()) ? iso : d.toLocaleDateString('ru-RU');
 };
 
-const srcLabel = (source: string | null | undefined): string => {
-  switch ((source ?? '').toLowerCase()) {
-    case 'search': return 'AI-подбор';
-    case 'manual': return 'Вручную';
-    case 'import':
-    case 'file': return 'Файл';
-    default: return '—';
-  }
-};
+const shortQuery = (value: string | null | undefined): string => (value ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join(' ');
 
 const creatorAccountId = (c: CreatorRecord): string => String(c.accountid || c.accountId || c.id || '');
 
@@ -95,9 +88,8 @@ const creatorToRow = (c: CreatorRecord, shortSet: Set<string>): AuthorRow => {
     soc: normalizeSocial(c.platform || c.Platform || 'Instagram'),
     followers: c.followers ?? c.subscribers_count ?? null,
     er: c.er ?? c.static_avg_er ?? null,
-    geo: '—',
-    src: srcLabel(c.source),
-    inShort: shortSet.has(accountId),
+    searchQuery: shortQuery(c.search_query),
+    inShort: c.is_shortlisted ?? shortSet.has(accountId),
   };
 };
 
@@ -112,8 +104,7 @@ const shortToRow = (item: ShortlistItem): AuthorRow => {
     soc: normalizeSocial(a?.platform || 'Instagram'),
     followers: a?.subscribers_count ?? null,
     er: a?.static_avg_er ?? null,
-    geo: '—',
-    src: '—',
+    searchQuery: shortQuery(item.search_query),
     inShort: true,
   };
 };
@@ -127,13 +118,7 @@ const openSimilarSearch = (accountIds: string[]) => {
   window.location.hash = `#/search?${params.toString()}`;
 };
 
-const initials = (name: string): string => {
-  const parts = name.replace(/^@/, '').split(/[\s]+/).filter(Boolean);
-  if (parts.length === 0) return '??';
-  return parts.slice(0, 2).map(p => p[0]).join('').toUpperCase();
-};
-
-export default function SettingsScreen({ user, onOpenBrand }: {
+export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
   user: Record<string, unknown> | null;
   onOpenBrand: (brandId: number) => void;
   onUserUpdated: (user: Record<string, unknown>) => void;
@@ -141,7 +126,8 @@ export default function SettingsScreen({ user, onOpenBrand }: {
   const toast = useToast();
   const [open, setOpen] = useState<Section>(() => {
     const query = window.location.hash.split('?')[1] ?? '';
-    return new URLSearchParams(query).get('tab') === 'accounts' ? 'accounts' : 'brands';
+    const tab = new URLSearchParams(query).get('tab');
+    return tab === 'accounts' || tab === 'authors' || tab === 'erid' ? tab : 'brands';
   });
   const [brands, setBrands] = useState<BrandItem[]>([]);
   const [creators, setCreators] = useState<CreatorRecord[]>([]);
@@ -180,9 +166,6 @@ export default function SettingsScreen({ user, onOpenBrand }: {
 
   const noEridPubs = useMemo(() => pubs.filter(p => !p.erid), [pubs]);
 
-  const name = userName(user);
-  const email = typeof user?.email === 'string' ? user.email : '';
-
   const widget = (id: Section, title: string, sub: string, icon: React.ReactNode) => {
     const on = open === id;
     return (
@@ -203,18 +186,10 @@ export default function SettingsScreen({ user, onOpenBrand }: {
       <div className="px-6 pt-5 pb-8 flex flex-col gap-4 max-w-[1200px]">
         <div>
           <h1 className="text-[22px] font-collab font-semibold text-ink">Настройки профиля</h1>
-          <p className="text-[12.5px] font-medium text-muted mt-1">Имя и почта аккаунта</p>
+          <p className="text-[12.5px] font-medium text-muted mt-1">Имя, телефон и почта аккаунта</p>
         </div>
 
-        <section aria-label="Профиль" className="flex flex-wrap items-center gap-4 px-4 py-3.5 rounded-2xl bg-white border border-line">
-          <span className="w-12 h-12 rounded-full flex items-center justify-center text-[15px] font-bold text-white shrink-0" style={{ background: 'linear-gradient(135deg, hsl(255 70% 55%), hsl(285 65% 45%))' }}>
-            {initials(name || email)}
-          </span>
-          <div className="min-w-0">
-            <div className="text-[15px] font-extrabold text-ink">{name || '—'}</div>
-            <div className="text-[13px] text-muted">{email || '—'}</div>
-          </div>
-        </section>
+        <ProfileCard user={user} onUserUpdated={onUserUpdated} />
 
         <SubscriptionCard />
 
@@ -448,36 +423,93 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
   onChanged: () => void;
 }) {
   const toast = useToast();
-  const [tab, setTab] = useState<'short' | 'all'>('short');
+  const [tab, setTab] = useState<'short' | 'similar'>('short');
   const [sel, setSel] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
   const [adding, setAdding] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [queryFilter, setQueryFilter] = useState('all');
+  const [shortOverrides, setShortOverrides] = useState<Record<string, boolean>>({});
+  const [recommendations, setRecommendations] = useState<SimilarSearchItem[]>([]);
+  const [recommendationsLoading, setRecommendationsLoading] = useState(false);
+  const [recommendationsError, setRecommendationsError] = useState(false);
+  const [recommendationsRevision, setRecommendationsRevision] = useState(0);
 
   const shortSet = useMemo(() => new Set(shortlist.map(s => s.account_id)), [shortlist]);
 
-  const rows = useMemo((): AuthorRow[] => {
+  useEffect(() => {
+    if (tab !== 'similar') return undefined;
+    const accountIds = shortlist.map(item => item.account_id).slice(0, 50);
+    if (accountIds.length === 0) {
+      setRecommendations([]);
+      setRecommendationsLoading(false);
+      setRecommendationsError(false);
+      return undefined;
+    }
+    let active = true;
+    setRecommendationsLoading(true);
+    setRecommendationsError(false);
+    api.findSimilarAuthors(accountIds)
+      .then(result => {
+        if (!active) return;
+        setRecommendations(result.items);
+        setRecommendationsLoading(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setRecommendations([]);
+        setRecommendationsLoading(false);
+        setRecommendationsError(true);
+      });
+    return () => { active = false; };
+  }, [tab, shortlist, recommendationsRevision]);
+
+  const allRows = useMemo((): AuthorRow[] => {
+    if (tab === 'similar') {
+      return recommendations.map(item => {
+        const accountId = String(item.account_id);
+        const rawNick = item.username || item.title || accountId;
+        return {
+          id: accountId,
+          accountId,
+          name: item.title || 'Без имени',
+          nick: rawNick.startsWith('@') ? rawNick : `@${rawNick}`,
+          soc: normalizeSocial(item.platform || 'Instagram'),
+          followers: item.subscribers_count,
+          er: item.static_avg_er,
+          searchQuery: item.affinity_reason || 'Похожий по содержанию',
+          inShort: shortOverrides[accountId] ?? shortSet.has(accountId),
+        };
+      });
+    }
     const fromCreators = creators.map(c => creatorToRow(c, shortSet));
-    if (tab === 'all') return fromCreators;
     const known = new Set(fromCreators.map(r => r.accountId));
     const onlyShort = shortlist.filter(s => !known.has(s.account_id)).map(shortToRow);
-    return [...fromCreators.filter(r => r.inShort), ...onlyShort];
-  }, [creators, shortlist, shortSet, tab]);
+    return [...fromCreators, ...onlyShort].map(row => ({
+      ...row,
+      inShort: shortOverrides[row.accountId] ?? row.inShort,
+    }));
+  }, [creators, shortlist, shortSet, shortOverrides, tab, recommendations]);
+  const queryOptions = useMemo(() => Array.from(new Set(allRows.map(r => r.searchQuery).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ru')), [allRows]);
+  const rows = useMemo(() => tab === 'similar' || queryFilter === 'all' ? allRows : allRows.filter(r => r.searchQuery === queryFilter), [allRows, queryFilter, tab]);
 
   const toggleSel = (accountId: string) => {
     setSel(prev => prev.includes(accountId) ? prev.filter(x => x !== accountId) : [...prev, accountId]);
   };
 
   const toggleShort = (row: AuthorRow) => {
-    if (row.inShort) {
-      api.removeFromShortlist(row.accountId)
-        .then(() => { toast('info', `${row.nick} убран из шорт-листа`); onChanged(); })
-        .catch(() => toast('err', 'Не удалось убрать из шорт-листа'));
-    } else {
-      api.exportShortlist([row.accountId])
-        .then(() => { toast('ok', `${row.nick} добавлен в шорт-лист`); onChanged(); })
-        .catch(() => toast('err', 'Не удалось добавить в шорт-лист'));
-    }
+    const next = !row.inShort;
+    const inBase = creators.some(c => creatorAccountId(c) === row.accountId);
+    setShortOverrides(prev => ({ ...prev, [row.accountId]: next }));
+    const request = inBase
+      ? api.setShortlistSelection(row.accountId, next)
+      : api.exportShortlist([row.accountId]);
+    request
+      .then(() => onChanged())
+      .catch(() => {
+        setShortOverrides(prev => ({ ...prev, [row.accountId]: row.inShort }));
+        toast('err', 'Не удалось сохранить состояние шорт-листа');
+      });
   };
 
   const removeRow = (row: AuthorRow) => {
@@ -495,9 +527,7 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
     api.addCreatorManual({ platform: 'Instagram', username })
       .then(record => {
         const accountId = creatorAccountId(record);
-        if (tab === 'short' && accountId) {
-          return api.exportShortlist([accountId]).catch(() => undefined);
-        }
+        if (accountId) return api.exportShortlist([accountId]).catch(() => undefined);
         return undefined;
       })
       .then(() => { setDraft(''); setAdding(false); toast('ok', `@${username} добавлен`); onChanged(); })
@@ -514,15 +544,15 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
   };
 
   const bulkFromShort = () => {
-    Promise.allSettled(sel.map(id => api.removeFromShortlist(id)))
+    Promise.allSettled(sel.map(id => api.setShortlistSelection(id, false)))
       .then(() => { toast('info', 'Выбранные убраны из шорт-листа'); setSel([]); onChanged(); });
   };
 
   const exportXlsx = () => {
     void downloadXlsx(
       'authors.xlsx',
-      ['Ник', 'Имя', 'Платформа', 'Подписчики', 'ER', 'Источник', 'В шорт-листе'],
-      rows.map(r => [r.nick, r.name, r.soc, r.followers, fmtEr(r.er), r.src, r.inShort ? 'да' : 'нет']),
+      ['Автор', 'Подписчики', 'ER', tab === 'similar' ? 'Почему похож' : 'Запрос', 'Шорт-лист'],
+      rows.map(r => [`${r.name} (${r.nick} · ${r.soc})`, fmtFollowers(r.followers), fmtEr(r.er), r.searchQuery || '—', r.inShort ? 'да' : 'нет']),
     ).catch(() => showDownloadError(toast));
   };
 
@@ -537,108 +567,134 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
       <div className="px-4 pt-3.5 flex flex-wrap items-center gap-2">
         <h2 id="ab-h" className="m-0 text-[16px] font-extrabold text-ink">База авторов</h2>
         <div role="tablist" className="flex gap-1 ml-3">
-          <button type="button" role="tab" aria-selected={tab === 'short'} onClick={() => { setTab('short'); setSel([]); }} className={tabCls(tab === 'short')}>
+          <button type="button" role="tab" aria-selected={tab === 'short'} onClick={() => { setTab('short'); setSel([]); setQueryFilter('all'); }} className={tabCls(tab === 'short')}>
             Шорт-лист<span className={cntCls(tab === 'short')}>{shortlist.length}</span>
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'all'} onClick={() => { setTab('all'); setSel([]); }} className={tabCls(tab === 'all')}>
-            Вся база<span className={cntCls(tab === 'all')}>{creators.length}</span>
+          <button type="button" role="tab" aria-selected={tab === 'similar'} onClick={() => { setTab('similar'); setSel([]); setQueryFilter('all'); }} className={tabCls(tab === 'similar')}>
+            Рекомендуем похожих<span className={cntCls(tab === 'similar')}>{recommendations.length}</span>
           </button>
         </div>
-        <div className="ml-auto flex flex-wrap gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {tab === 'short' && (
+            <label>
+              <span className="sr-only">Фильтр по запросу пользователя</span>
+              <select aria-label="Фильтр по запросу" value={queryFilter} onChange={e => { setQueryFilter(e.target.value); setSel([]); }}
+                className="h-9 max-w-[220px] px-3 rounded-full border border-line bg-white text-[12.5px] font-semibold text-gray-700 outline-none focus:border-brand-400">
+                <option value="all">Все запросы</option>
+                {queryOptions.map(query => <option key={query} value={query}>{query}</option>)}
+              </select>
+            </label>
+          )}
           <Btn variant="secondary" size="sm" onClick={exportXlsx} className="!rounded-full"><Download size={13} />Выгрузить XLSX</Btn>
         </div>
       </div>
 
-      <div className="px-4 py-3 flex flex-wrap gap-2 border-b border-slate-100">
-        <input value={draft} onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') addOne(); }}
-          placeholder="Добавить вручную: @ник или ссылка на профиль"
-          className="flex-1 min-w-[280px] h-[38px] px-3.5 rounded-[10px] border border-line bg-page text-[13px] outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100" />
-        <button type="button" onClick={addOne} disabled={!draft.trim() || adding}
-          className="h-[38px] px-3.5 rounded-[10px] border border-brand-200 bg-brand-50 text-brand-700 text-[12.5px] font-bold disabled:opacity-50 hover:bg-brand-100 transition-colors">
-          {adding ? 'Добавляем…' : `+ ${tab === 'short' ? 'В шорт-лист' : 'В базу'}`}
-        </button>
-        <button type="button" onClick={() => setImportOpen(true)}
-          className="inline-flex items-center gap-1.5 h-[38px] px-3.5 rounded-[10px] border border-violet-200 bg-violet-50 text-violet-700 text-[12.5px] font-bold hover:bg-violet-100 transition-colors">
-          <Upload size={13} />Загрузить файлом
-        </button>
-      </div>
+      {tab === 'short' ? (
+        <div className="px-4 py-3 flex flex-wrap gap-2 border-b border-slate-100">
+          <input value={draft} onChange={e => setDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') addOne(); }}
+            placeholder="Добавить вручную: @ник или ссылка на профиль"
+            className="flex-1 min-w-[280px] h-[38px] px-3.5 rounded-[10px] border border-line bg-page text-[13px] outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100" />
+          <button type="button" onClick={addOne} disabled={!draft.trim() || adding}
+            className="h-[38px] px-3.5 rounded-[10px] border border-brand-200 bg-brand-50 text-brand-700 text-[12.5px] font-bold disabled:opacity-50 hover:bg-brand-100 transition-colors">
+            {adding ? 'Добавляем…' : '+ В шорт-лист'}
+          </button>
+          <button type="button" onClick={() => setImportOpen(true)}
+            className="inline-flex items-center gap-1.5 h-[38px] px-3.5 rounded-[10px] border border-violet-200 bg-violet-50 text-violet-700 text-[12.5px] font-bold hover:bg-violet-100 transition-colors">
+            <Upload size={13} />Загрузить файлом
+          </button>
+        </div>
+      ) : (
+        <div className="px-4 py-3 border-b border-slate-100 text-[12.5px] text-muted">
+          Подбираем авторов по векторной близости к содержанию профилей из вашего шорт-листа
+        </div>
+      )}
 
       {sel.length > 0 && (
         <div className="mx-4 mt-3 flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl bg-brand-900 text-white">
           <span className="text-[13px] font-bold">Выбрано: {sel.length}</span>
-          <button type="button" onClick={() => openSimilarSearch(sel)}
-            className="ml-auto h-8 px-3 rounded-lg bg-white text-brand-900 text-[12.5px] font-bold hover:bg-brand-50 transition-colors">Найти похожих</button>
-          <button type="button" onClick={bulkToShort} className="h-8 px-3 rounded-lg border border-brand-500 text-brand-100 text-[12.5px] font-semibold hover:bg-brand-800 transition-colors">В шорт-лист</button>
-          <button type="button" onClick={bulkFromShort} className="h-8 px-3 rounded-lg border border-brand-500 text-brand-100 text-[12.5px] font-semibold hover:bg-brand-800 transition-colors">Убрать из шорт-листа</button>
+          {tab === 'short' && <button type="button" onClick={() => openSimilarSearch(sel)}
+            className="ml-auto h-8 px-3 rounded-lg bg-white text-brand-900 text-[12.5px] font-bold hover:bg-brand-50 transition-colors">Найти похожих</button>}
+          <button type="button" onClick={bulkToShort} className={'h-8 px-3 rounded-lg border border-brand-500 text-brand-100 text-[12.5px] font-semibold hover:bg-brand-800 transition-colors ' + (tab === 'similar' ? 'ml-auto' : '')}>В шорт-лист</button>
+          {tab === 'short' && <button type="button" onClick={bulkFromShort} className="h-8 px-3 rounded-lg border border-brand-500 text-brand-100 text-[12.5px] font-semibold hover:bg-brand-800 transition-colors">Убрать из шорт-листа</button>}
           <button type="button" aria-label="Снять выбор" onClick={() => setSel([])} className="w-8 h-8 rounded-lg text-brand-200 hover:bg-brand-800 transition-colors">✕</button>
         </div>
       )}
 
       <div className="px-4 py-3 overflow-x-auto">
-        <table className="w-full min-w-[860px] border-collapse text-[12.5px]">
-          <thead>
-            <tr className="text-left text-[11px] font-bold text-muted uppercase tracking-wide border-b border-slate-100">
-              <th className="px-1.5 py-2 w-7"><span className="sr-only">Выбор</span></th>
-              <th className="px-3 py-2">Автор</th>
-              <th className="px-3 py-2 text-right">Подписчики</th>
-              <th className="px-3 py-2 text-right">ER</th>
-              <th className="px-3 py-2">Гео</th>
-              <th className="px-3 py-2">Откуда</th>
-              <th className="px-3 py-2">Шорт-лист</th>
-              <th className="px-1.5 py-2 text-right"><span className="sr-only">Действия</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(r => {
-              const on = sel.includes(r.accountId);
-              return (
-                <tr key={r.accountId} className={'border-b border-slate-100 last:border-b-0 ' + (on ? 'bg-violet-50/60' : '')}>
-                  <td className="px-1.5 py-1.5">
-                    <label className="flex w-7 h-8 items-center justify-center cursor-pointer">
-                      <span className="sr-only">Выбрать {r.nick}</span>
-                      <input type="checkbox" checked={on} onChange={() => toggleSel(r.accountId)} className="w-4 h-4 accent-brand-600" />
-                    </label>
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <span className="inline-flex items-center gap-2.5">
-                      <Avatar nick={r.nick} hue={hashHue(r.accountId)} size={32} />
-                      <span>
-                        <span className="block font-bold text-ink">{r.name}</span>
-                        <span className="block text-[11.5px] text-muted">{r.nick} · {r.soc}</span>
-                      </span>
-                    </span>
-                  </td>
-                  <td className="px-3 py-1.5 text-right font-bold tabular-nums">{fmtFollowers(r.followers)}</td>
-                  <td className="px-3 py-1.5 text-right font-bold tabular-nums">{fmtEr(r.er)}</td>
-                  <td className="px-3 py-1.5 font-semibold text-gray-700">{r.geo}</td>
-                  <td className="px-3 py-1.5">
-                    <span className={'text-[11.5px] font-semibold px-2 py-0.5 rounded-md whitespace-nowrap ' + (r.src === 'AI-подбор' ? 'bg-brand-50 text-brand-700' : 'bg-gray-100 text-gray-600')}>{r.src}</span>
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <button type="button" onClick={() => toggleShort(r)} aria-pressed={r.inShort}
-                      className={'inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-full text-[12px] font-bold border transition-colors ' + (r.inShort ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-line bg-white text-gray-600 hover:border-gray-300')}>
-                      {r.inShort ? 'В шорт-листе' : 'Добавить'}
-                    </button>
-                  </td>
-                  <td className="px-1.5 py-1.5 text-right">
-                    <button type="button" onClick={() => removeRow(r)} aria-label={`Удалить ${r.nick} из базы`}
-                      className="w-8 h-8 rounded-lg text-gray-400 inline-flex items-center justify-center hover:bg-red-50 hover:text-red-600 transition-colors">
-                      <X size={15} />
-                    </button>
-                  </td>
+        {recommendationsLoading && <SkeletonLines rows={6} />}
+        {!recommendationsLoading && recommendationsError && (
+          <ErrorState message="Не удалось подобрать похожих авторов" onRetry={() => setRecommendationsRevision(value => value + 1)} />
+        )}
+        {!recommendationsLoading && !recommendationsError && (
+          <>
+            <table className="w-full min-w-[760px] border-collapse text-[12.5px]">
+              <thead>
+                <tr className="text-left text-[11px] font-bold text-muted uppercase tracking-wide border-b border-slate-100">
+                  <th className="px-1.5 py-2 w-7"><span className="sr-only">Выбор</span></th>
+                  <th className="px-3 py-2">Автор</th>
+                  <th className="px-3 py-2 text-right">Подписчики</th>
+                  <th className="px-3 py-2 text-right">ER</th>
+                  <th className="px-3 py-2">{tab === 'similar' ? 'Почему похож' : 'Запрос'}</th>
+                  <th className="px-3 py-2 w-12 text-center"><span className="sr-only">Шорт-лист</span></th>
+                  {tab === 'short' && <th className="px-1.5 py-2 text-right"><span className="sr-only">Действия</span></th>}
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {rows.length === 0 && (
-          <div className="py-8">
-            <Empty
-              title={tab === 'short' ? 'Шорт-лист пуст' : 'База авторов пуста'}
-              text={tab === 'short' ? 'Добавьте авторов из базы или из поиска' : 'Добавьте авторов вручную или файлом'}
-            />
-          </div>
+              </thead>
+              <tbody>
+                {rows.map(r => {
+                  const on = sel.includes(r.accountId);
+                  return (
+                    <tr key={r.accountId} className={'border-b border-slate-100 last:border-b-0 ' + (on ? 'bg-violet-50/60' : '')}>
+                      <td className="px-1.5 py-1.5">
+                        <label className="flex w-7 h-8 items-center justify-center cursor-pointer">
+                          <span className="sr-only">Выбрать {r.nick}</span>
+                          <input type="checkbox" checked={on} onChange={() => toggleSel(r.accountId)} className="w-4 h-4 accent-brand-600" />
+                        </label>
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <span className="inline-flex items-center gap-2.5">
+                          <Avatar nick={r.nick} hue={hashHue(r.accountId)} size={32} />
+                          <span>
+                            <span className="block font-bold text-ink">{r.name}</span>
+                            <span className="block text-[11.5px] text-muted">{r.nick} · {r.soc}</span>
+                          </span>
+                        </span>
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-bold tabular-nums">{fmtFollowers(r.followers)}</td>
+                      <td className="px-3 py-1.5 text-right font-bold tabular-nums">{fmtEr(r.er)}</td>
+                      <td className="px-3 py-1.5">
+                        <span className={'inline-block max-w-[220px] truncate align-middle text-[11.5px] font-semibold px-2 py-0.5 rounded-md ' + (r.searchQuery ? 'bg-brand-50 text-brand-700' : 'text-muted')} title={r.searchQuery || 'Запрос не указан'}>{r.searchQuery || '—'}</span>
+                      </td>
+                      <td className="px-3 py-1.5 text-center">
+                        <button type="button" onClick={() => toggleShort(r)} aria-pressed={r.inShort}
+                          aria-label={r.inShort ? `Убрать ${r.nick} из шорт-листа` : `Добавить ${r.nick} в шорт-лист`}
+                          title={r.inShort ? 'Убрать из шорт-листа' : 'Добавить в шорт-лист'}
+                          className={'inline-flex w-8 h-8 items-center justify-center rounded-lg border transition-colors ' + (r.inShort ? 'border-violet-300 bg-violet-50 text-violet-700 hover:bg-violet-100' : 'border-line bg-white text-gray-400 hover:border-gray-300 hover:text-gray-600')}>
+                          <Check size={16} strokeWidth={2.5} />
+                        </button>
+                      </td>
+                      {tab === 'short' && (
+                        <td className="px-1.5 py-1.5 text-right">
+                          <button type="button" onClick={() => removeRow(r)} aria-label={`Удалить ${r.nick} из базы`}
+                            className="w-8 h-8 rounded-lg text-gray-400 inline-flex items-center justify-center hover:bg-red-50 hover:text-red-600 transition-colors">
+                            <X size={15} />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {rows.length === 0 && (
+              <div className="py-8">
+                <Empty
+                  title={tab === 'short' ? 'Шорт-лист пуст' : shortlist.length === 0 ? 'Нет авторов для рекомендаций' : 'Похожих авторов не найдено'}
+                  text={tab === 'short' ? 'Добавьте авторов вручную или из поиска' : shortlist.length === 0 ? 'Добавьте авторов в шорт-лист, чтобы получить рекомендации' : 'Измените состав шорт-листа и попробуйте ещё раз'}
+                />
+              </div>
+            )}
+          </>
         )}
       </div>
 

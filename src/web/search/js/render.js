@@ -247,51 +247,73 @@ export function renderAuthorCards(authors, container, store) {
   container.innerHTML = `<div class="grid">${cards}</div>`;
 }
 
-export function renderMetadataBar(metadata, container) {
+function authorCountLabel(count) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return "авторов";
+  if (mod10 === 1) return "автор";
+  if (mod10 >= 2 && mod10 <= 4) return "автора";
+  return "авторов";
+}
+
+const VISIBLE_SEARCH_HISTORY_LIMIT = 5;
+
+export function renderSearchHistory(history, activeSearchId, resultCount, container) {
   if (!container) return;
-  if (!metadata) {
+  if (!Array.isArray(history) || history.length === 0) {
     container.innerHTML = "";
     return;
   }
-  const time = metadata.execution_time_ms != null ? `${Number(metadata.execution_time_ms).toFixed(0)} мс` : "—";
-  const qdrant = metadata.qdrant_candidates_count != null ? metadata.qdrant_candidates_count : "—";
-  const graph = metadata.graph_evidences_count != null ? metadata.graph_evidences_count : "—";
-  const total = metadata.total_candidates_count != null ? metadata.total_candidates_count : "—";
-  const timings = metadata.timings || {};
-  const timingRows = Object.entries(timings)
-    .map(([key, val]) => `<div class="analytics-row">
-      <span class="analytics-key">${escapeHtml(key)}</span>
-      <span class="analytics-value">${Number(val).toFixed(0)} мс</span>
-    </div>`)
-    .join("");
 
-  container.innerHTML = `<details class="analytics-accordion">
-    <summary class="analytics-summary">
-      <span class="analytics-total">${time}</span>
-      <span class="analytics-badge">Аналитика пайплайна</span>
-      <svg class="analytics-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
-    </summary>
-    <div class="analytics-body">
-      <div class="analytics-grid">
-        <div class="analytics-metric">
-          <span class="analytics-metric-label">Кандидаты Qdrant</span>
-          <span class="analytics-metric-value">${qdrant}</span>
-        </div>
-        <div class="analytics-metric">
-          <span class="analytics-metric-label">Кандидаты Graph</span>
-          <span class="analytics-metric-value">${graph}</span>
-        </div>
-        <div class="analytics-metric">
-          <span class="analytics-metric-label">Всего кандидатов</span>
-          <span class="analytics-metric-value">${total}</span>
-        </div>
-      </div>
-      <div class="analytics-section">
-        <div class="analytics-section-title">Тайминги</div>
-        ${timingRows || `<div class="analytics-row"><span class="analytics-key">нет данных</span></div>`}
-      </div>
+  const activeEntry = history.find((entry) => entry.id === activeSearchId);
+  const visibleEntries = history.slice(0, VISIBLE_SEARCH_HISTORY_LIMIT);
+  if (activeEntry && !visibleEntries.includes(activeEntry)) {
+    visibleEntries[VISIBLE_SEARCH_HISTORY_LIMIT - 1] = activeEntry;
+  }
+  const overflowEntries = history.filter((entry) => !visibleEntries.includes(entry));
+
+  const renderTab = (entry) => {
+    const isActive = entry.id === activeSearchId;
+    const query = String(entry.query || "Запрос без описания");
+    const colorIndex = Math.abs(Number(entry.colorIndex) || 0) % AVATAR_COLORS.length;
+    return `<button
+      type="button"
+      class="search-history-tab${isActive ? " active" : ""}"
+      style="--history-color:${AVATAR_COLORS[colorIndex]}"
+      data-action="select-search"
+      data-search-id="${escapeHtml(entry.id)}"
+      title="${escapeHtml(query)}"
+      role="tab"
+      aria-selected="${isActive ? "true" : "false"}"
+    >
+      <span class="search-history-tab-dot" aria-hidden="true"></span>
+      <span class="search-history-tab-query">${escapeHtml(query)}</span>
+      <span class="search-history-tab-count">${entry.results.length}</span>
+    </button>`;
+  };
+
+  const summary = activeSearchId
+    ? `<div class="search-history-summary">
+      <span class="search-history-count">${resultCount}</span>
+      <span>${authorCountLabel(resultCount)} найдено</span>
+    </div>`
+    : "";
+  const more = overflowEntries.length > 0
+    ? `<details class="search-history-more">
+      <summary class="search-history-more-toggle">Ещё ${overflowEntries.length}
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+      </summary>
+      <div class="search-history-more-list" role="tablist" aria-label="Остальные запросы">${overflowEntries.map(renderTab).join("")}</div>
+    </details>`
+    : "";
+
+  container.innerHTML = `<div class="search-history">
+    ${summary}
+    <div class="search-history-tabs-row">
+      <div class="search-history-tabs" role="tablist" aria-label="Предыдущие запросы">${visibleEntries.map(renderTab).join("")}</div>
+      ${more}
     </div>
-  </details>`;
+  </div>`;
 }
 
 export function showToast(message, type = "success") {

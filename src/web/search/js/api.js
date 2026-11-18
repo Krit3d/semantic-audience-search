@@ -68,16 +68,16 @@ export class SearchApiClient {
     return this._post("/api/v1/search/similar", { account_ids: accountIds, limit: 40 }, signal, headers);
   }
 
-  async exportToCrmShortlist(accountIds, userEmail) {
+  async exportToCrmShortlist(accountIds, userEmail, searchQuery) {
     const headers = { "Content-Type": "application/json" };
     const token = localStorage.getItem("creatorflow_token") || localStorage.getItem("cf_token");
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
     }
-    return this._post("/api/v1/crm/shortlist", { account_ids: accountIds, user_email: userEmail }, null, headers, false);
+    return this._post("/api/v1/crm/shortlist", { account_ids: accountIds, user_email: userEmail, search_query: searchQuery }, null, headers, false);
   }
 
-  async addCreatorManual(author) {
+  async addCreatorManual(author, searchQuery) {
     const headers = { "Content-Type": "application/json" };
     const token = localStorage.getItem("creatorflow_token") || localStorage.getItem("cf_token");
     if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -86,6 +86,7 @@ export class SearchApiClient {
       username: author.username || author.handle,
       title: author.title || author.username || author.handle,
       subscribers_count: author.subscribers_count ?? null,
+      search_query: searchQuery,
     }, null, headers, false);
   }
 

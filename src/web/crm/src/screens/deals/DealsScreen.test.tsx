@@ -8,6 +8,8 @@ import {
   type AutoOutreachPreview,
   type AutoOutreachRunResult,
   type BrandItem,
+  type DealItem,
+  type ShortlistItem,
 } from '../../services/api';
 
 vi.mock('../../services/api', async () => {
@@ -19,6 +21,10 @@ vi.mock('../../services/api', async () => {
       getBrands: vi.fn(),
       previewAutoOutreach: vi.fn(),
       runAutoOutreach: vi.fn(),
+      createDeal: vi.fn(),
+      updateDeal: vi.fn(),
+      removeFromShortlist: vi.fn(),
+      repeatDeal: vi.fn(),
     },
   };
 });
@@ -115,6 +121,37 @@ beforeEach(() => {
   mockedApi.runAutoOutreach.mockResolvedValue(runResult);
 });
 
+describe('DealsScreen author navigation', () => {
+  it('links only the author nickname to the permanent profile URL', async () => {
+    renderScreen();
+
+    const link = await screen.findByRole('link', { name: 'Открыть карточку автора @author' });
+    expect(link).toHaveAttribute('href', '#/authors/31');
+    expect(link).toHaveTextContent('@author');
+    expect(link.closest('article')).not.toHaveAttribute('role', 'link');
+  });
+  it('shows the author name, compact ER and Russian metadata badges without a duplicate nickname', async () => {
+    mockedApi.getShortlist.mockResolvedValue([{
+      account_id: '31',
+      added_at: '2026-11-17T12:00:00Z',
+      search_query: 'бьюти блогеры',
+      primary_tone: 'expert',
+      author: { ...deal.authorSummary!, static_avg_er: 2.149610701022949 },
+    }]);
+    renderCustomDeal(null);
+
+    const link = await screen.findByRole('link', { name: 'Открыть карточку автора Автор' });
+    expect(link).toHaveTextContent('Автор');
+    expect(screen.queryByText('@author')).not.toBeInTheDocument();
+    expect(screen.getByText('ER 2.15%')).toBeInTheDocument();
+    expect(screen.getByTitle('Запрос пользователя: бьюти блогеры')).toHaveTextContent('Запрос: бьюти блогеры');
+    expect(screen.getByTitle('Формат подачи: Экспертный')).toHaveTextContent('Формат подачи: Экспертный');
+    expect(screen.getByText('Запрос:')).toHaveClass('text-slate-500');
+    expect(screen.getByText('Формат подачи:')).toHaveClass('text-slate-500');
+    expect(screen.queryByText('Fashion')).not.toBeInTheDocument();
+  });
+});
+
 describe('DealsScreen automatic outreach', () => {
   it('requires brand selection and confirmation before starting', async () => {
     const user = userEvent.setup();
@@ -136,5 +173,98 @@ describe('DealsScreen automatic outreach', () => {
     expect(mockedApi.runAutoOutreach).toHaveBeenCalledWith(5);
     expect(await screen.findByText('Обработка завершена')).toBeInTheDocument();
     expect(onFinished).toHaveBeenCalled();
+  });
+});
+
+function dealItem(source: Deal, stage = source.stage): DealItem {
+  return {
+    id: Number(source.id),
+    user_id: 1,
+    account_id: source.authorId,
+    title: source.title,
+    parent_deal_id: null,
+    stage,
+    budget: source.budget,
+    type: source.type,
+    brand_name: source.brandId,
+    pub_date: null,
+    terms: null,
+    created_at: '2026-11-17T12:00:00Z',
+    updated_at: '2026-11-17T12:00:00Z',
+    author: source.authorSummary ?? null,
+    last_message: null,
+    unread_count: 0,
+  };
+}
+
+function renderCustomDeal(currentDeal: Deal | null, setDeals = vi.fn(), onOpenComms = vi.fn()) {
+  render(<DealsScreen
+    deals={currentDeal ? [currentDeal] : []}
+    dealsStatus="ready"
+    onRetryDeals={vi.fn()}
+    setDeals={setDeals}
+    onOpenDeal={vi.fn()}
+    onNewDeal={vi.fn()}
+    onOpenComms={onOpenComms}
+  />);
+}
+
+describe('DealsScreen card actions', () => {
+  it('moves a shortlist deal to initial contact and opens communications', async () => {
+    const user = userEvent.setup();
+    const setDeals = vi.fn();
+    const onOpenComms = vi.fn();
+    const shortlistDeal = { ...deal, stage: 7 };
+    mockedApi.updateDeal.mockResolvedValue(dealItem(shortlistDeal, 1));
+    renderCustomDeal(shortlistDeal, setDeals, onOpenComms);
+
+    await user.click(await screen.findByRole('button', { name: 'Написать' }));
+
+    expect(mockedApi.updateDeal).toHaveBeenCalledWith(21, { stage: 1 });
+    expect(setDeals).toHaveBeenCalled();
+    expect(onOpenComms).toHaveBeenCalledWith('31', '21');
+  });
+
+  it('creates a deal at initial contact when writing from a shortlist author', async () => {
+    const user = userEvent.setup();
+    const setDeals = vi.fn();
+    const onOpenComms = vi.fn();
+    const shortlistItem: ShortlistItem = {
+      account_id: '31',
+      added_at: '2026-11-17T12:00:00Z',
+      search_query: 'бьюти блогеры',
+      primary_tone: 'expert',
+      author: deal.authorSummary ?? null,
+    };
+    mockedApi.getShortlist.mockResolvedValue([shortlistItem]);
+    mockedApi.createDeal.mockResolvedValue(dealItem(deal, 1));
+    mockedApi.removeFromShortlist.mockResolvedValue({ status: 'ok', account_id: '31' });
+    renderCustomDeal(null, setDeals, onOpenComms);
+
+    await user.click(await screen.findByRole('button', { name: 'Написать' }));
+
+    expect(mockedApi.createDeal).toHaveBeenCalledWith({
+      account_id: '31',
+      title: '@author · интеграция',
+      budget: 0,
+      type: 'Пост',
+    });
+    expect(mockedApi.updateDeal).not.toHaveBeenCalled();
+    expect(onOpenComms).toHaveBeenCalledWith('31');
+  });
+
+  it('replaces write with repeat for completed content and creates a repeated deal', async () => {
+    const user = userEvent.setup();
+    const setDeals = vi.fn();
+    const completedDeal = { ...deal, stage: 6 };
+    mockedApi.repeatDeal.mockResolvedValue({ ...dealItem(deal, 3), id: 22, parent_deal_id: 21 });
+    renderCustomDeal(completedDeal, setDeals);
+
+    const repeatButton = await screen.findByRole('button', { name: 'Повторить сделку' });
+    expect(screen.queryByRole('button', { name: 'Написать' })).not.toBeInTheDocument();
+    await user.click(repeatButton);
+
+    expect(mockedApi.repeatDeal).toHaveBeenCalledWith(21);
+    expect(setDeals).toHaveBeenCalled();
   });
 });

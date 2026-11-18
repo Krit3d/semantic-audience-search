@@ -463,6 +463,11 @@ class SearchResponse(BaseModel):
 class CrmShortlistRequest(BaseModel):
     account_ids: list[str] = Field(description="List of account identifiers to export to Twenty CRM")
     user_email: str | None = Field(default=None, description="Email of the CRM user initiating the export")
+    search_query: str | None = Field(default=None, max_length=500, description="User search query that led to these authors")
+
+
+class CrmShortlistSelectionRequest(BaseModel):
+    is_shortlisted: bool
 
 
 class CrmShortlistResponse(BaseModel):
@@ -491,10 +496,29 @@ class CrmUserResponse(BaseModel):
     name: str = Field(description="Display name")
     is_admin: bool = Field(description="Administrator flag")
     instagram_username: str | None = None
+    phone: str | None = None
 
 
 class CrmProfileUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=100)
+    phone: str | None = Field(default=None, max_length=50)
     instagram_username: str | None = Field(default=None, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        from src.parser.creators.core.contacts.extractors.phone import normalize_phone
+        normalized = normalize_phone(value.strip())
+        if normalized is None:
+            raise ValueError("Некорректный номер телефона")
+        return normalized
 
     @field_validator("instagram_username")
     @classmethod
@@ -551,6 +575,7 @@ class CrmManualCreatorRequest(BaseModel):
     telegram_personal: str | None = Field(default=None, description="Личный Telegram контакт")
     email: str | None = Field(default=None, description="Email для связи")
     phone: str | None = Field(default=None, description="Номер телефона или WhatsApp")
+    search_query: str | None = Field(default=None, max_length=500, description="Поисковый запрос, из которого добавлен автор")
 
     @model_validator(mode="before")
     @classmethod
@@ -833,6 +858,12 @@ class CreatorProfileDetail(BaseModel):
     cpm: int = 0
     avg_reach: int = 0
     deals_count: int = 0
+    search_query: str | None = None
+    rating: str | None = None
+    roas: float | None = None
+    on_time: float | None = None
+    market_cpm: float | None = None
+    market_er: float | None = None
     posts: list[CreatorPostItem] = Field(default_factory=list)
 
 
@@ -1201,6 +1232,8 @@ class AnalyticsSummary(BaseModel):
 class ShortlistItem(BaseModel):
     account_id: str
     added_at: datetime
+    search_query: str | None = None
+    primary_tone: ToneType | None = None
     author: DealAuthorSummary | None
 
 

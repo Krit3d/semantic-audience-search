@@ -6,6 +6,7 @@ import { Avatar, Badge, Btn, inputCls, Modal, Tip, useToast } from '../../compon
 import { fmtMoney, getStage, type Author, type Deal, type DealMsg, type Social } from '../../data';
 import { api, normalizeSocial, resolveMediaUrl, type CommunicationChannelItem, type CreatorRecord, type DealMessageItem, type FileUploadResponse } from '../../services/api';
 import DealTimelineModal from './DealTimelineModal';
+import AuthorNameLink from '../../components/AuthorNameLink';
 
 const STAGE_TONES: Record<number, string> = {
   6: 'green',
@@ -215,6 +216,25 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   }, [initialAuthorId]);
 
   useEffect(() => loadChannels(), [loadChannels]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setInterval(() => {
+      api.getCommunications()
+        .then(items => {
+          if (cancelled) return;
+          setChannels(previous => {
+            const temporary = previous.filter(channel => channel.id.includes(':') && !items.some(item => channelKey(item) === channelKey(channel)));
+            return [...temporary, ...items];
+          });
+        })
+        .catch(() => undefined);
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   const uniqueChannels = useMemo(() => Array.from(new Map(channels.map(channel => [String(channel.author_id), channel])).values()), [channels]);
 
@@ -488,7 +508,10 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
         <div className="px-5 py-3 bg-white border-b border-line flex items-center gap-3 shrink-0">
           <Avatar nick={a?.nick ?? ''} hue={a?.hue ?? 0} size={36} />
           <div className="min-w-0">
-            <div className="flex items-center gap-2"><span className="text-[14px] font-bold text-ink truncate">{a?.nick ?? ''}</span>{a && <SocialIcon social={a.social} size={13} />}</div>
+            <div className="flex items-center gap-2">
+              {ch && a ? <AuthorNameLink authorId={String(ch.author_id)} nick={a.nick} className="text-[14px] font-bold text-ink" /> : <span className="text-[14px] font-bold text-ink truncate">{a?.nick ?? ''}</span>}
+              {a && <SocialIcon social={a.social} size={13} />}
+            </div>
             {Boolean(targetDeal?.title ?? ch?.deal_title) && <div className="text-[11.5px] font-semibold text-muted truncate">Сделка: {targetDeal?.title ?? ch?.deal_title}</div>}
             {ch?.instagram_login && <div className={'text-[11px] font-semibold truncate ' + (ch.instagram_deleted ? 'text-red-600' : 'text-violet-600')}>Отправитель: @{ch.instagram_login}{ch.instagram_deleted ? ' · аккаунт удалён' : ch.instagram_status !== 'ok' ? ' · требует действия' : ''}</div>}
             {activeDeals.length > 0 && activeChannelType === 'instagram' && (

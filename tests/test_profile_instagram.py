@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 from pydantic import ValidationError
 
+from src.api.routers.crm.auth import update_crm_me
 from src.api.schemas import CrmProfileUpdateRequest
 
 
@@ -22,3 +25,63 @@ def test_instagram_username_normalization(raw: str, expected: str | None) -> Non
 def test_invalid_instagram_username_is_rejected(raw: str) -> None:
     with pytest.raises(ValidationError):
         CrmProfileUpdateRequest(instagram_username=raw)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("+7 (912) 345-67-89", "+79123456789"),
+        ("8 912 345-67-89", "+79123456789"),
+        ("", None),
+        ("   ", None),
+    ],
+)
+def test_profile_phone_normalization(raw: str, expected: str | None) -> None:
+    assert CrmProfileUpdateRequest(phone=raw).phone == expected
+
+
+def test_invalid_profile_phone_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        CrmProfileUpdateRequest(phone="not-a-phone")
+
+
+def test_profile_name_is_trimmed() -> None:
+    assert CrmProfileUpdateRequest(name="  Мария  ").name == "Мария"
+
+
+@pytest.mark.asyncio
+async def test_profile_update_saves_name_and_phone_without_clearing_instagram() -> None:
+    user = SimpleNamespace(
+        id=1,
+        email="owner@example.com",
+        name="Владелец",
+        is_admin=False,
+        instagram_username="owner_profile",
+        billing_phone=None,
+    )
+
+    class Session:
+        async def __aenter__(self) -> "Session":
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, _model: object, user_id: int) -> SimpleNamespace:
+            assert user_id == 1
+            return user
+
+        async def commit(self) -> None:
+            return None
+
+    session = Session()
+    db = SimpleNamespace(async_session=lambda: session)
+    response = await update_crm_me(
+        CrmProfileUpdateRequest(name="Мария", phone="+7 999 888-77-66"),
+        user,
+        db,
+    )
+    assert response.name == "Мария"
+    assert response.phone == "+79998887766"
+    assert response.instagram_username == "owner_profile"
+    assert user.billing_phone == "+79998887766"

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, LayoutGrid, List, Plus, Send, MessageCircle, Pencil, X, KanbanSquare, Sparkles } from 'lucide-react';
+import { Search, LayoutGrid, List, Plus, Send, MessageCircle, Pencil, X, KanbanSquare, Sparkles, Repeat2 } from 'lucide-react';
 import { STAGES, SHORTLIST_STAGE, fmtMoney, fmtNum, type Deal } from '../../data';
 import { Btn, Modal, useToast } from '../../components/ui';
 import { Select, Skeleton, Empty, ErrorState } from '../../components/kit';
 import { SocialIcon } from '../../components/icons';
 import { api, mapDealItemToDeal, normalizeSocial, type BrandItem, type ShortlistItem } from '../../services/api';
 import AutoOutreachModal from './AutoOutreachModal';
+import AuthorNameLink from '../../components/AuthorNameLink';
 
 const TYPE_STYLE: Record<string, string> = {
   Stories: 'bg-violet-50 text-violet-700 border-violet-200',
@@ -40,15 +41,26 @@ function CardAvatar({ nick, hue, size }: { nick: string; hue: number; size: numb
   );
 }
 
+const TONE_LABELS: Record<string, string> = {
+  analytical: 'Аналитический',
+  expert: 'Экспертный',
+  provocative: 'Провокационный',
+  educational: 'Обучающий',
+  entertainment: 'Развлекательный',
+  casual: 'Повседневный',
+};
+
 interface ShortCard {
   kind: 'short';
   key: string;
   accountId: string;
   nick: string;
+  name: string;
   platform: string;
   subs: number | null;
   er: number | null;
-  niche: string | null;
+  searchQuery: string | null;
+  tone: string | null;
   date: string;
 }
 
@@ -83,6 +95,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   const [dealToDelete, setDealToDelete] = useState<Deal | null>(null);
   const [deletingDeal, setDeletingDeal] = useState(false);
   const [outreachOpen, setOutreachOpen] = useState(false);
+  const [repeatingDealId, setRepeatingDealId] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<KanbanCard | null>(null);
   const pendingDrops = useRef(new Set<string>());
@@ -134,10 +147,12 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
         key: `s${item.account_id}`,
         accountId: item.account_id,
         nick: item.author?.username ? `@${item.author.username.replace(/^@/, '')}` : (item.author?.title ?? `@${item.account_id}`),
+        name: item.author?.title?.trim() || item.author?.username || item.account_id,
         platform: item.author?.platform ?? 'telegram',
         subs: item.author?.subscribers_count ?? null,
         er: item.author?.static_avg_er ?? null,
-        niche: item.author?.category_path ?? null,
+        searchQuery: item.search_query,
+        tone: item.primary_tone ? TONE_LABELS[item.primary_tone] ?? null : null,
         date: new Date(item.added_at).toLocaleDateString('ru-RU'),
       }));
   }, [shortlist, query, fStage]);
@@ -194,7 +209,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
       .catch(() => { setDeals(() => backup); toast('err', 'Ошибка при обновлении стадии'); });
   };
 
-  const shortToStage = (card: ShortCard, stage: number) => {
+  const shortToStage = (card: ShortCard, stage: number, onMoved?: () => void) => {
     if (pendingDrops.current.has(card.key)) return;
     pendingDrops.current.add(card.key);
     api.createDeal({
@@ -216,9 +231,31 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
       .then(() => {
         loadShortlist();
         toast('ok', `${card.nick} перенесён в сделки`);
+        onMoved?.();
       })
       .catch(() => toast('err', 'Не удалось создать сделку'))
       .finally(() => pendingDrops.current.delete(card.key));
+  };
+
+  const startContact = (card: KanbanCard) => {
+    if (card.kind === 'deal') {
+      moveDeal(card.deal, 1);
+      onOpenComms(String(card.deal.authorId), card.deal.id);
+      return;
+    }
+    shortToStage(card, 1, () => onOpenComms(card.accountId));
+  };
+
+  const repeatDeal = (deal: Deal) => {
+    if (repeatingDealId) return;
+    setRepeatingDealId(deal.id);
+    api.repeatDeal(Number(deal.id))
+      .then(item => {
+        setDeals(prev => [mapDealItemToDeal(item), ...prev]);
+        toast('ok', 'Повторная сделка создана');
+      })
+      .catch(() => toast('err', 'Не удалось создать повторную сделку'))
+      .finally(() => setRepeatingDealId(null));
   };
 
   const beginDrag = (card: KanbanCard) => {
@@ -259,22 +296,26 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
         title="Перетащите на другой этап"
         className={`relative bg-white rounded-xl border border-gray-200/80 p-3 cursor-grab active:cursor-grabbing shadow-[0_1px_2px_rgba(16,24,40,.05)] transition-all hover:-translate-y-0.5 hover:shadow-[0_10px_24px_-10px_rgba(16,24,40,.25)] hover:border-brand-200 ${drag?.key === card.key ? 'dragging-card' : ''}`}>
         <div className="flex items-center gap-2">
-          <CardAvatar nick={card.nick} hue={hue} size={26} />
-          <span className="text-[12px] font-bold text-gray-800 truncate">{card.nick}</span>
+          <CardAvatar nick={card.name} hue={hue} size={26} />
+          <AuthorNameLink authorId={card.accountId} nick={card.name} className="text-[12px] font-bold text-gray-800" />
           <SocialIcon social={normalizeSocial(card.platform)} size={13} className="shrink-0" />
-          <button type="button" onClick={() => removeShort(card)} aria-label={`Убрать ${card.nick} из шорт-листа`} title="Убрать из шорт-листа"
+          <button type="button" onClick={() => removeShort(card)} aria-label={`Убрать ${card.name} из шорт-листа`} title="Убрать из шорт-листа"
             className="ml-auto shrink-0 w-6 h-6 -my-1 border-0 rounded-md bg-transparent text-gray-300 flex items-center justify-center hover:bg-red-50 hover:text-red-600 transition-colors">
             <X size={13} />
           </button>
         </div>
-        <div className="text-[13px] font-semibold text-ink leading-snug mt-2 line-clamp-2">{card.nick}</div>
         <div className="flex flex-wrap gap-1.5 mt-2 text-[11px] font-semibold text-[#4b5563]">
           {card.subs !== null && <span className="px-1.5 py-0.5 rounded-md bg-gray-100">{fmtNum(card.subs)}</span>}
-          {card.er !== null && <span className="px-1.5 py-0.5 rounded-md bg-gray-100">ER {card.er}%</span>}
-          {card.niche && <span className="px-1.5 py-0.5 rounded-md bg-gray-100 truncate max-w-full">{card.niche.split('/').pop()}</span>}
+          {card.er !== null && <span className="px-1.5 py-0.5 rounded-md bg-gray-100">ER {card.er.toFixed(2)}%</span>}
         </div>
+        {(card.searchQuery || card.tone) && (
+          <div className="flex flex-wrap gap-1.5 mt-2 text-[11px] font-bold">
+            {card.searchQuery && <span title={`Запрос пользователя: ${card.searchQuery}`} className="px-2 py-1 rounded-md border border-violet-200 bg-violet-50 text-violet-700 truncate max-w-full"><span className="font-semibold text-slate-500">Запрос:</span> {card.searchQuery}</span>}
+            {card.tone && <span title={`Формат подачи: ${card.tone}`} className="px-2 py-1 rounded-md border border-cyan-200 bg-cyan-50 text-cyan-700 truncate max-w-full"><span className="font-semibold text-slate-500">Формат подачи:</span> {card.tone}</span>}
+          </div>
+        )}
         <div className="flex items-center gap-2 mt-2.5 pt-2 border-t border-gray-100">
-          <button type="button" onClick={() => onOpenComms(card.accountId)}
+          <button type="button" onClick={() => startContact(card)}
             className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-lg border border-brand-200 bg-brand-50 text-brand-700 text-[12px] font-bold hover:bg-brand-100 transition-colors">
             <Send size={13} />Написать
           </button>
@@ -297,7 +338,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
         <span className="absolute left-0 top-3 bottom-3 w-[3px] rounded-full" style={{ background: stage?.color ?? '#94A3B8' }} />
         <div className="flex items-center gap-2">
           <CardAvatar nick={nick} hue={hue} size={26} />
-          <span className="text-[12px] font-bold text-gray-800 truncate">{nick}</span>
+          <AuthorNameLink authorId={String(d.authorId)} nick={nick} className="text-[12px] font-bold text-gray-800" />
           <SocialIcon social={normalizeSocial(d.authorSummary?.platform)} size={13} className="shrink-0" />
           <span className={`text-[10.5px] font-bold px-1.5 py-0.5 rounded-md border shrink-0 ${TYPE_STYLE[d.type] ?? TYPE_STYLE['Пост']}`}>{d.type}</span>
           <button type="button" onClick={() => onOpenDeal(d.id)} aria-label={`Редактировать ${nick}`} title="Редактировать"
@@ -312,10 +353,17 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
         <div className="text-[13px] font-semibold text-ink leading-snug mt-2 line-clamp-2 cursor-pointer" onClick={() => onOpenDeal(d.id)}>{d.title}</div>
         <div className="text-[14px] font-extrabold text-ink mt-1.5 tabular-nums">{fmtMoney(d.budget)}</div>
         <div className="flex items-center gap-2 mt-2.5 pt-2 border-t border-gray-100">
-          <button type="button" onClick={() => onOpenComms(String(d.authorId), d.id)}
-            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-lg border border-brand-200 bg-brand-50 text-brand-700 text-[12px] font-bold hover:bg-brand-100 transition-colors">
-            <Send size={13} />Написать
-          </button>
+          {d.stage === 6 ? (
+            <button type="button" onClick={() => repeatDeal(d)} disabled={repeatingDealId === d.id}
+              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-lg border border-brand-200 bg-brand-50 text-brand-700 text-[12px] font-bold hover:bg-brand-100 disabled:opacity-60 transition-colors">
+              <Repeat2 size={14} strokeWidth={2.2} className="shrink-0" />{repeatingDealId === d.id ? 'Создаём…' : 'Повторить сделку'}
+            </button>
+          ) : (
+            <button type="button" onClick={() => d.stage === SHORTLIST_STAGE ? startContact({ kind: 'deal', key: `d${d.id}`, deal: d }) : onOpenComms(String(d.authorId), d.id)}
+              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-lg border border-brand-200 bg-brand-50 text-brand-700 text-[12px] font-bold hover:bg-brand-100 transition-colors">
+              <Send size={13} />Написать
+            </button>
+          )}
           <button type="button" onClick={() => onOpenComms(String(d.authorId), d.id)} title="Сообщения — открыть в Коммуникациях"
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-brand-600 transition-colors">
             <MessageCircle size={13} />{d.msgs.length}
@@ -469,11 +517,11 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
                 <tbody>
                   {listRows.map(row => row.kind === 'short' ? (
                     <tr key={row.key} className="border-b border-slate-50 hover:bg-slate-50/60 transition-colors">
-                      <td className="px-4 py-2.5 font-semibold text-ink">{row.nick}</td>
+                      <td className="px-4 py-2.5 font-semibold text-ink">{row.name}</td>
                       <td className="px-3 py-2.5">
                         <span className="inline-flex items-center gap-2">
-                          <CardAvatar nick={row.nick} hue={hashHue(row.accountId)} size={24} />
-                          <span className="font-bold text-body">{row.nick}</span>
+                          <CardAvatar nick={row.name} hue={hashHue(row.accountId)} size={24} />
+                          <AuthorNameLink authorId={row.accountId} nick={row.name} className="font-bold text-body" />
                           <SocialIcon social={normalizeSocial(row.platform)} size={13} />
                         </span>
                       </td>
@@ -486,7 +534,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
                       <td className="px-3 py-2.5 text-right text-faint">—</td>
                       <td className="px-3 py-2.5 text-muted font-semibold">{row.date}</td>
                       <td className="px-4 py-2 text-right whitespace-nowrap">
-                        <button type="button" onClick={() => onOpenComms(row.accountId)}
+                        <button type="button" onClick={() => startContact(row)}
                           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-brand-600 text-white text-[12px] font-bold hover:bg-brand-700 transition-colors align-middle">
                           <Send size={13} />Написать
                         </button>
@@ -505,7 +553,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
                       <td className="px-3 py-2.5">
                         <span className="inline-flex items-center gap-2">
                           <CardAvatar nick={dealNick(row.deal)} hue={dealHue(row.deal)} size={24} />
-                          <span className="font-bold text-body">{dealNick(row.deal)}</span>
+                          <AuthorNameLink authorId={String(row.deal.authorId)} nick={dealNick(row.deal)} className="font-bold text-body" />
                           <SocialIcon social={normalizeSocial(row.deal.authorSummary?.platform)} size={13} />
                         </span>
                       </td>
@@ -526,10 +574,17 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-brand-600 transition-colors align-middle mr-2">
                           <MessageCircle size={13} />{row.deal.msgs.length}
                         </button>
-                        <button type="button" onClick={() => onOpenComms(String(row.deal.authorId), row.deal.id)}
-                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-brand-600 text-white text-[12px] font-bold hover:bg-brand-700 transition-colors align-middle">
-                          <Send size={13} />Написать
-                        </button>
+                        {row.deal.stage === 6 ? (
+                          <button type="button" onClick={() => repeatDeal(row.deal)} disabled={repeatingDealId === row.deal.id}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-brand-600 text-white text-[12px] font-bold hover:bg-brand-700 disabled:opacity-60 transition-colors align-middle">
+                            <Repeat2 size={14} strokeWidth={2.2} className="shrink-0" />{repeatingDealId === row.deal.id ? 'Создаём…' : 'Повторить сделку'}
+                          </button>
+                        ) : (
+                          <button type="button" onClick={() => row.deal.stage === SHORTLIST_STAGE ? startContact(row) : onOpenComms(String(row.deal.authorId), row.deal.id)}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-brand-600 text-white text-[12px] font-bold hover:bg-brand-700 transition-colors align-middle">
+                            <Send size={13} />Написать
+                          </button>
+                        )}
                         <button type="button" onClick={() => onOpenDeal(row.deal.id)} title="Редактировать"
                           className="ml-1.5 inline-flex items-center justify-center w-8 h-8 rounded-lg border border-line bg-white text-muted hover:bg-brand-50 hover:text-brand-600 transition-colors align-middle">
                           <Pencil size={13} />

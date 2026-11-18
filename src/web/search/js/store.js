@@ -67,7 +67,11 @@ const PERSISTED_FIELDS = [
   "searchResults",
   "queryMetadata",
   "searchMode",
+  "searchHistory",
+  "activeSearchId",
 ];
+
+const SEARCH_HISTORY_LIMIT = 12;
 
 function normalizeCountryCode(value) {
   return String(value || "").trim().toUpperCase();
@@ -131,6 +135,8 @@ export class AppStore {
     this.searchResults = [];
     this.queryMetadata = null;
     this.searchMode = "direct";
+    this.searchHistory = [];
+    this.activeSearchId = null;
     this.shortlist = readStorage(this.getShortlistKey(), []);
     this._persistTimer = null;
     this._userSuffix = getUserSuffix();
@@ -159,6 +165,8 @@ export class AppStore {
     const userChanged = this._userSuffix !== undefined && this._userSuffix !== currentSuffix;
     if (clear || userChanged) {
       this.clearAllSearchSessions();
+      this.searchHistory = [];
+      this.activeSearchId = null;
     }
     this._userSuffix = currentSuffix;
     if (clear) {
@@ -232,12 +240,62 @@ export class AppStore {
       }
     }
     if (!Array.isArray(this.searchResults)) this.searchResults = [];
+    if (!Array.isArray(this.searchHistory)) this.searchHistory = [];
+    this.searchHistory = this.searchHistory
+      .filter((entry) => entry && entry.id && Array.isArray(entry.results))
+      .slice(0, SEARCH_HISTORY_LIMIT);
     if (!Array.isArray(this.selectedCountries)) this.selectedCountries = [];
     if (!Array.isArray(this.selectedLanguages)) this.selectedLanguages = [];
     if (!Array.isArray(this.selectedHormones)) this.selectedHormones = [];
     if (!Array.isArray(this.audienceClusters)) this.audienceClusters = [];
     if (![1, 2, 3].includes(this.currentStep)) this.currentStep = 1;
     if (this.searchMode !== "similar") this.searchMode = "direct";
+    if (this.searchResults.length > 0 && this.searchHistory.length === 0) {
+      this.rememberSearch({
+        query: this.targetAudienceDescription || this.searchQuery,
+        results: this.searchResults,
+        metadata: this.queryMetadata,
+        searchMode: this.searchMode,
+      });
+    }
+    if (this.activeSearchId && !this.searchHistory.some((entry) => entry.id === this.activeSearchId)) {
+      this.activeSearchId = null;
+    }
+  }
+
+  rememberSearch({ query, results, metadata, searchMode }) {
+    const id = globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `search-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const entry = {
+      id,
+      query: String(query || "Запрос без описания"),
+      results: Array.isArray(results) ? results : [],
+      metadata: metadata || null,
+      searchMode: searchMode === "similar" ? "similar" : "direct",
+      colorIndex: this.searchHistory.length % 8,
+      createdAt: Date.now(),
+    };
+    this.searchHistory = [entry, ...this.searchHistory].slice(0, SEARCH_HISTORY_LIMIT);
+    this.activeSearchId = id;
+  }
+
+  selectSearch(id) {
+    const entry = this.searchHistory.find((item) => item.id === id);
+    if (!entry) return false;
+    this.activeSearchId = entry.id;
+    this.searchResults = entry.results;
+    this.queryMetadata = entry.metadata || null;
+    this.searchMode = entry.searchMode === "similar" ? "similar" : "direct";
+    this.targetAudienceDescription = entry.query;
+    this.searchQuery = entry.query;
+    this.currentStep = 3;
+    this.isAudienceConfirmed = true;
+    this.platformFilter = "all";
+    this.reachFilter = "all";
+    this.sortFilter = "relevance";
+    this.matchTypeFilter = "all";
+    return true;
   }
 
   clearSession() {
@@ -421,6 +479,7 @@ export class AppStore {
     this.searchResults = [];
     this.queryMetadata = null;
     this.searchMode = "direct";
+    this.activeSearchId = null;
     this.selectedCountries = [];
     this.selectedGender = "both";
     this.isGenderManuallySet = false;

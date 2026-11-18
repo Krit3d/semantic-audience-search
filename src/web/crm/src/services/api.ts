@@ -26,6 +26,8 @@ export interface CreatorRecord {
   dealsCount?: number | null;
   title?: string | null;
   source?: 'search' | 'manual' | string | null;
+  search_query?: string | null;
+  is_shortlisted?: boolean;
   account_status?: string | null;
   accountStatus?: string | null;
   email?: string | null;
@@ -79,6 +81,12 @@ export interface CreatorProfileDetail {
   avg_reach: number;
   deals_count: number;
   posts: CreatorPostItem[];
+  search_query: string | null;
+  rating: string | null;
+  roas: number | null;
+  on_time: number | null;
+  market_cpm: number | null;
+  market_er: number | null;
   source?: 'search' | 'manual' | string | null;
   account_status?: string | null;
 }
@@ -438,6 +446,8 @@ export interface AnalyticsSummary {
 export interface ShortlistItem {
   account_id: string;
   added_at: string;
+  search_query: string | null;
+  primary_tone: string | null;
   author: DealAuthorSummary | null;
 }
 
@@ -936,6 +946,13 @@ export const api = {
     });
   },
 
+  async updateProfile(payload: { name: string; phone: string }): Promise<Record<string, unknown>> {
+    return request<Record<string, unknown>>('/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async getInstagramAccounts(brandId?: number): Promise<InstagramAccountItem[]> {
     return request<InstagramAccountItem[]>(brandId ? `/brands/${brandId}/accounts` : '/instagram-accounts');
   },
@@ -1113,6 +1130,13 @@ export const api = {
 
   async getShortlist(): Promise<ShortlistItem[]> {
     return request<ShortlistItem[]>('/shortlist');
+  },
+
+  async setShortlistSelection(accountId: string, isShortlisted: boolean): Promise<{ status: string; account_id: string; is_shortlisted: boolean }> {
+    return request<{ status: string; account_id: string; is_shortlisted: boolean }>(`/shortlist/${encodeURIComponent(accountId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_shortlisted: isShortlisted }),
+    });
   },
 
   async removeFromShortlist(accountId: string): Promise<{ status: string; account_id: string }> {

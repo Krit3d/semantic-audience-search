@@ -40,6 +40,7 @@ const screenFromHash = (): Screen => {
   if (seg.startsWith('/')) seg = seg.slice(1);
   const path = seg.split('?')[0];
   if (/^settings\/brands\/\d+/.test(path)) return 'brand';
+  if (/^authors\/[^/]+/.test(path)) return 'author';
   if (path === 'authors') return 'settings';
   return SCREENS.includes(path as Screen) ? (path as Screen) : 'search';
 };
@@ -50,6 +51,17 @@ const brandIdFromHash = (): number | null => {
   if (seg.startsWith('/')) seg = seg.slice(1);
   const match = seg.split('?')[0].match(/^settings\/brands\/(\d+)/);
   return match ? Number(match[1]) : null;
+};
+
+const authorIdFromHash = (): string | null => {
+  const path = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+  const match = path.match(/^authors\/([^/]+)$/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
 };
 
 const consumeInboundSession = (): void => {
@@ -133,7 +145,7 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
   const [newDeal, setNewDeal] = useState<null | { authorId?: string; authorName?: string; authorHandle?: string }>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [brandEditorId, setBrandEditorId] = useState<number | null>(brandIdFromHash);
-  const [profileId, setProfileId] = useState<string>('a1');
+  const [profileId, setProfileId] = useState<string>(authorIdFromHash() ?? 'a1');
   const [commsAuthorId, setCommsAuthorId] = useState<string | null>(null);
   const [commsDealId, setCommsDealId] = useState<string | null>(null);
 
@@ -160,6 +172,7 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
         window.location.hash = '#/search';
       }
       setBrandEditorId(brandIdFromHash());
+      setProfileId(authorIdFromHash() ?? 'a1');
       setScreen(next);
     };
     sync();
@@ -202,6 +215,12 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
     window.location.hash = '#/comms';
   };
   const deal = dealId ? deals.find(d => d.id === dealId) ?? null : null;
+  const openAuthor = (authorId: string) => {
+    setDealId(null);
+    setProfileId(authorId);
+    setScreen('author');
+    window.location.hash = `#/authors/${encodeURIComponent(authorId)}`;
+  };
   const openBrandEditor = (brandId: number) => { setDealId(null); window.location.hash = `#/settings/brands/${brandId}`; };
   const openKB = (brandKey?: string) => {
     setDealId(null);
@@ -251,12 +270,7 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
           }}
           onOpenDeal={openDeal}
           onOpenKB={openKB}
-          onOpenAuthor={(authorId: string) => {
-            setProfileId(authorId);
-            setScreen('author');
-            setDealId(null);
-            window.location.hash = '#/author';
-          }}
+          onOpenAuthor={openAuthor}
           onOpenComms={(authorId: string) => {
             setDealId(null);
             handleAuthorChat(String(authorId), deal.id);
@@ -281,7 +295,7 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
         onPick={(kind, id) => {
           setSearchOpen(false);
           if (kind === 'deal') { setScreen('kanban'); setDealId(id); }
-          if (kind === 'author') { setProfileId(id); setScreen('author'); }
+          if (kind === 'author') openAuthor(id);
           if (kind === 'brand') openKB(id);
         }} />}
     </AppLayout>

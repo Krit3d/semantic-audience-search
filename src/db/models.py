@@ -691,6 +691,17 @@ class UserShortlist(Base):
         server_default="search",
         nullable=False,
     )
+    search_query: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+        comment="First two words of the user search query that led to this author",
+    )
+    is_shortlisted: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

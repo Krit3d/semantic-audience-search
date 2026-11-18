@@ -1,12 +1,16 @@
 import asyncio
 import time
 
+from sqlalchemy import select
+
 from src.api.schemas import AuthorSearchResultItem, AuthorVectorAggregate, BrandAnalysisRequest, BrandAnalysisResponse, DbsfScoredCandidate, GraphAuthorEvidence, QueryMetadata, SearchPlanRequest, SearchPlanResponse, SearchRequest, SearchResponse, coerce_hormone, coerce_tone
 from src.api.services.search.query_parser import QueryParser
 from src.api.services.search.retriever import VectorRetriever
 from src.api.services.search.graph_reasoner import GraphReasoner
 from src.api.services.search.dbsf_engine import DbsfRankingEngine
 from src.api.services.search.hydrator import PostgresHydrator
+from src.db.database import Database
+from src.db.models import Account
 
 
 class SearchService:
@@ -281,4 +285,57 @@ class SearchService:
             confidence_level=confidence_level,
             warning_message=warning_message,
             inferred_filters=reformulated.inferred_filters,
+        )
+
+    async def recommend_similar_authors(
+        self,
+        seed_ids: set[int],
+        db: Database,
+        limit: int = 20,
+    ) -> SearchResponse:
+        aggregates = await self._retriever.retrieve_similar_author_candidates(seed_ids=seed_ids, limit=limit)
+        if not aggregates:
+            return SearchResponse(items=[], total=0, confidence_level="NONE", message="Похожие авторы не найдены")
+        ordered_ids = [
+            account_id
+            for account_id, _ in sorted(
+                aggregates.items(), key=lambda pair: pair[1].decay_vector_score, reverse=True
+            )[:limit]
+        ]
+        async with db.async_session() as session:
+            accounts = list((await session.execute(select(Account).where(Account.id.in_(ordered_ids)))).scalars().all())
+        accounts_by_id = {account.id: account for account in accounts}
+        items: list[AuthorSearchResultItem] = []
+        for account_id in ordered_ids:
+            account = accounts_by_id.get(account_id)
+            if account is None:
+                continue
+            aggregate = aggregates[account_id]
+            metadata = account.raw_metadata if isinstance(account.raw_metadata, dict) else {}
+            items.append(
+                AuthorSearchResultItem(
+                    account_id=account.id,
+                    platform=account.platform,
+                    username=account.username,
+                    title=account.title or account.username or str(account.id),
+                    url=PostgresHydrator._extract_profile_url(account.platform, account.username, metadata),
+                    final_score=min(1.0, max(0.0, aggregate.decay_vector_score)),
+                    vector_score=aggregate.max_vector_score,
+                    static_avg_er=account.static_avg_er,
+                    category_path=account.category_path,
+                    explanation=account.explanation,
+                    subscribers_count=account.subscribers_count,
+                    country=account.country,
+                    city=account.city,
+                    gender=account.gender,
+                    match_type="affinity",
+                    affinity_reason="Похожие темы публикаций",
+                    is_business=not bool(metadata.get("is_author_blog", True)),
+                )
+            )
+        return SearchResponse(
+            items=items,
+            total=len(items),
+            confidence_level="HIGH" if items else "NONE",
+            message=None if items else "Похожие авторы не найдены",
         )

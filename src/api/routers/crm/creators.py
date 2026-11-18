@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from src.api.dependencies import get_crm_client, get_current_user, get_db
+from src.api.dependencies import get_crm_client, get_current_user, get_db, get_neo4j
 from src.api.schemas import (
     CreatorImportCommitRequest,
     CreatorImportPreview,
@@ -19,6 +19,7 @@ from src.api.schemas import (
     CrmManualCreatorRequest,
     CrmShortlistRequest,
     CrmShortlistResponse,
+    CrmShortlistSelectionRequest,
     CrmUpdateStatusRequest,
     ShortlistItem,
 )
@@ -47,6 +48,7 @@ from src.api.services.dialog_quota import ensure_dialog_can_be_created
 from src.api.services.instagram_dialogs import is_instagram_deletion_locked
 from src.db.database import Database
 from src.db.models import Account, Content, Deal, CreatorMessage, User, UserShortlist
+from src.graph.client import Neo4jClient
 from src.parser.creators.core.contacts import (
     is_valid_email,
     is_valid_telegram_handle,
@@ -58,6 +60,11 @@ from src.parser.creators.sc_client import ScrapeCreatorsClient
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["CRM Creators"])
+
+
+def _short_search_query(value: str | None) -> str | None:
+    """Keep the query label compact and consistent with the author card."""
+    return " ".join((value or "").split()[:2]) or None
 
 
 @router.post("/shortlist", response_model=CrmShortlistResponse)
@@ -130,21 +137,29 @@ async def export_to_shortlist(
 
         if accounts:
             now = datetime.now(timezone.utc)
+            search_query = _short_search_query(payload.search_query)
             rows = [
                 {
                     "user_id": current_user.id,
                     "account_id": account.id,
                     "status": "Свободен",
                     "source": "search",
+                    "search_query": search_query,
                     "created_at": now,
                     "updated_at": now,
                 }
                 for account in accounts
             ]
+            insert_stmt = pg_insert(UserShortlist).values(rows)
             await session.execute(
-                pg_insert(UserShortlist)
-                .values(rows)
-                .on_conflict_do_nothing(index_elements=["user_id", "account_id"])
+                insert_stmt.on_conflict_do_update(
+                    index_elements=["user_id", "account_id"],
+                    set_={
+                        "search_query": func.coalesce(insert_stmt.excluded.search_query, UserShortlist.search_query),
+                        "is_shortlisted": True,
+                        "updated_at": now,
+                    },
+                )
             )
             await session.commit()
 
@@ -291,20 +306,22 @@ async def add_creator_manual(
             if subscribers_count is not None:
                 account.subscribers_count = subscribers_count
 
+        insert_stmt = pg_insert(UserShortlist).values(
+            user_id=current_user.id,
+            account_id=account.id,
+            status="Свободен",
+            source="manual",
+            search_query=_short_search_query(payload.search_query),
+            created_at=now,
+            updated_at=now,
+        )
         await session.execute(
-            pg_insert(UserShortlist)
-            .values(
-                user_id=current_user.id,
-                account_id=account.id,
-                status="Свободен",
-                source="manual",
-                created_at=now,
-                updated_at=now,
-            )
-            .on_conflict_do_update(
+            insert_stmt.on_conflict_do_update(
                 index_elements=["user_id", "account_id"],
                 set_={
                     "source": "manual",
+                    "search_query": func.coalesce(insert_stmt.excluded.search_query, UserShortlist.search_query),
+                    "is_shortlisted": True,
                     "updated_at": now,
                 },
             )
@@ -410,6 +427,8 @@ async def crm_creators(
                     "accountId": str(account.id),
                     "name": account.title or account.username or "",
                     "source": shortlist.source,
+                    "search_query": shortlist.search_query,
+                    "is_shortlisted": shortlist.is_shortlisted,
                     "account_status": account.status,
                     "title": account.title or account.username or "",
                     "platform": normalize_platform(account.platform),
@@ -620,6 +639,7 @@ async def get_creator_detail(
         cpm=cpm,
         avg_reach=avg_reach,
         deals_count=total_deals_count,
+        search_query=shortlist.search_query if shortlist is not None else None,
         posts=[post_item(post, platform) for post in posts],
     )
 
@@ -756,22 +776,66 @@ async def send_creator_message(
 async def list_shortlist(
     current_user: User = Depends(get_current_user),
     db: Database = Depends(get_db),
+    neo4j: Neo4jClient = Depends(get_neo4j),
 ) -> list[ShortlistItem]:
     async with db.async_session() as session:
         stmt = (
             select(UserShortlist)
-            .where(UserShortlist.user_id == current_user.id)
+            .where(
+                UserShortlist.user_id == current_user.id,
+                UserShortlist.is_shortlisted.is_(True),
+            )
             .order_by(UserShortlist.created_at.desc())
         )
         entries = list((await session.execute(stmt)).scalars().all())
-        return [
-            ShortlistItem(
-                account_id=str(entry.account_id),
-                added_at=entry.created_at,
-                author=author_summary(entry.account),
+
+    tones: dict[int, str] = {}
+    if entries:
+        try:
+            rows = await neo4j.execute_read(
+                "MATCH (a:Actor) WHERE a.account_id IN $account_ids "
+                "RETURN a.account_id AS account_id, a.primary_tone AS primary_tone",
+                {"account_ids": [entry.account_id for entry in entries]},
             )
-            for entry in entries
-        ]
+            tones = {
+                int(row["account_id"]): str(row["primary_tone"])
+                for row in rows
+                if row.get("account_id") is not None and row.get("primary_tone")
+            }
+        except Exception:
+            logger.warning("Failed to load shortlist author tones from Neo4j", exc_info=True)
+
+    return [
+        ShortlistItem(
+            account_id=str(entry.account_id),
+            added_at=entry.created_at,
+            search_query=entry.search_query,
+            primary_tone=tones.get(entry.account_id),
+            author=author_summary(entry.account),
+        )
+        for entry in entries
+    ]
+
+
+@router.patch("/shortlist/{account_id}")
+async def set_shortlist_selection(
+    account_id: str,
+    payload: CrmShortlistSelectionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Database = Depends(get_db),
+) -> dict[str, str | bool]:
+    try:
+        numeric_id = int(account_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Некорректный идентификатор автора")
+    async with db.async_session() as session:
+        entry = await session.get(UserShortlist, (current_user.id, numeric_id))
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Автор не найден в базе")
+        entry.is_shortlisted = payload.is_shortlisted
+        entry.updated_at = datetime.now(timezone.utc)
+        await session.commit()
+    return {"status": "updated", "account_id": account_id, "is_shortlisted": payload.is_shortlisted}
 
 
 @router.delete("/shortlist/{account_id}")

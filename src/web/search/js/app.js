@@ -1,11 +1,12 @@
 import { SearchApiClient } from "./api.js";
 import {
   renderAuthorCards,
-  renderMetadataBar,
+  renderSearchHistory,
   renderSearchProgress,
   showToast,
 } from "./render.js";
 import { AppStore, DEFAULT_COUNTRIES } from "./store.js";
+import { addAuthorToCrmShortlist } from "./shortlist.js";
 
 const ESC_AMP = String.fromCharCode(38);
 const ESC_LT = String.fromCharCode(60);
@@ -110,6 +111,7 @@ const authAllowed = handleAuthGuard();
 let progressTimer = null;
 let progressStep = 0;
 let lastSimilarIds = [];
+let isSearchHistoryOpen = false;
 
 const TEXTAREA_MIN_HEIGHT = 80;
 const TEXTAREA_MAX_HEIGHT = 240;
@@ -266,6 +268,34 @@ function buildLegalFooter() {
   return footer;
 }
 
+let shortlistScrollCount = 0;
+let lastScrollAt = 0;
+
+function renderDock() {
+  let dock = app.querySelector("[data-dock]");
+  const count = store.shortlist.length;
+  if (count === 0) {
+    if (dock) dock.remove();
+    return;
+  }
+  if (!dock) {
+    dock = document.createElement("div");
+    dock.className = "short-dock";
+    dock.setAttribute("data-dock", "");
+    app.appendChild(dock);
+  }
+  dock.hidden = shortlistScrollCount < 2;
+  dock.innerHTML = `
+    <button type="button" class="short-dock-btn" data-action="go-shortlist" title="Перейти в шорт-лист">
+      <span class="short-dock-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#6366f1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h9l3 3v13l-6-3-6 3z"></path></svg>
+      </span>
+      <span class="short-dock-label">Перейти в шорт-лист</span>
+      <span class="short-dock-count">${count}</span>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
+    </button>`;
+}
+
 function buildFilterBar() {
   return `
     <div class="search-filters">
@@ -343,14 +373,7 @@ function buildSearchTab() {
           <span class="search-label-text">AI-подбор авторов</span>
         </div>
       </div>
-      <textarea class="search-textarea" data-search-input placeholder="Например: натуральная косметика для чувствительной кожи, продаёмся на Wildberries. Нужны авторы, которые реально говорят про уход и составы.">${escapeText(brandValue)}</textarea>
-      <div class="step-one-actions">
-        <button class="btn-cta" data-action="analyze-brand"${store.isAnalyzingBrand ? " disabled" : ""}>
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"></path></svg>
-          <span>${analyzeLabel}</span>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
-        </button>
-      </div>`
+      <textarea class="search-textarea" data-search-input placeholder="Например: натуральная косметика для чувствительной кожи, продаёмся на Wildberries. Нужны авторы, которые реально говорят про уход и составы.">${escapeText(brandValue)}</textarea>`
     : `
       <div class="search-top">
         <div class="search-label">
@@ -371,12 +394,28 @@ function buildSearchTab() {
       </div>
       ${buildFilterBar()}`;
 
+  const analyzeAction = isStepOne
+    ? `<button class="btn-cta" data-action="analyze-brand"${store.isAnalyzingBrand ? " disabled" : ""}>
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"></path></svg>
+      <span>${analyzeLabel}</span>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
+    </button>`
+    : "";
+
   container.innerHTML = `
     <div class="search-card">
       ${cardInner}
     </div>
+    <div class="step-one-actions">
+      <button type="button" class="btn-search-history${isSearchHistoryOpen ? " active" : ""}" data-action="toggle-search-history" aria-expanded="${isSearchHistoryOpen ? "true" : "false"}" aria-controls="search-history-panel"${store.searchHistory.length === 0 ? " disabled" : ""}>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l3 2"></path></svg>
+        <span>История поиска</span>
+        ${store.searchHistory.length > 0 ? `<span class="btn-search-history-count">${store.searchHistory.length}</span>` : ""}
+      </button>
+      ${analyzeAction}
+    </div>
     <div data-progress></div>
-    <div data-metadata></div>
+    <div id="search-history-panel" data-metadata${isSearchHistoryOpen ? "" : " hidden"}></div>
     <div class="results" data-results></div>`;
   return container;
 }
@@ -518,6 +557,7 @@ function render() {
   if (header) header.remove();
 
   main.innerHTML = "";
+  renderDock();
 
   const tab = buildSearchTab();
   main.appendChild(tab);
@@ -568,7 +608,7 @@ function renderResults() {
 
   resultsEl.innerHTML = "";
 
-  renderMetadataBar(store.queryMetadata, metadataEl);
+  renderSearchHistory(store.searchHistory, store.activeSearchId, store.searchResults.length, metadataEl);
 
   let filtered = store.searchResults.slice();
   if (store.platformFilter !== "all") {
@@ -782,6 +822,12 @@ async function runSearch() {
       store.applyInferredFilters(data.inferred_filters);
       syncInferredFilters();
     }
+    store.rememberSearch({
+      query,
+      results: store.searchResults,
+      metadata: store.queryMetadata,
+      searchMode: store.searchMode,
+    });
     clearProgress();
     store.currentStep = 3;
     renderResults();
@@ -813,9 +859,15 @@ async function runSimilarSearch(ids) {
     store.matchTypeFilter = "all";
     store.currentStep = 3;
     store.isAudienceConfirmed = true;
-    if (!store.targetAudienceDescription) {
-      store.targetAudienceDescription = "Похожие на " + cleaned.slice(0, 5).map((id) => `@${id}`).join(", ");
-    }
+    const query = "Похожие на " + cleaned.slice(0, 5).map((id) => `@${id}`).join(", ");
+    store.targetAudienceDescription = query;
+    store.searchQuery = query;
+    store.rememberSearch({
+      query,
+      results: store.searchResults,
+      metadata: store.queryMetadata,
+      searchMode: store.searchMode,
+    });
     clearProgress();
     render();
     if (store.searchResults.length === 0) {
@@ -894,20 +946,14 @@ function findAuthor(id) {
 }
 
 async function addAuthorToCrm(author) {
-  const accountId = author.account_id ?? author.id ?? author.username ?? author.handle ?? author.platform_id;
-  if (!accountId) throw new Error("Не удалось определить автора");
   let userEmail = "";
   try {
     const user = JSON.parse(localStorage.getItem("creatorflow_user") || "{}");
     userEmail = user.email || "";
   } catch {
   }
-  try {
-    await api.exportToCrmShortlist([String(accountId)], userEmail);
-  } catch (err) {
-    if (err.status !== 404 || !(author.username || author.handle) || !author.platform) throw err;
-    await api.addCreatorManual(author);
-  }
+  const searchQuery = store.searchQuery || store.queryMetadata?.original_query || store.targetAudienceDescription;
+  await addAuthorToCrmShortlist(api, author, userEmail, searchQuery);
   if (window.parent !== window) {
     const targetOrigin = new URL(getCrmBaseUrl(), window.location.origin).origin;
     window.parent.postMessage({ type: "collabrama:shortlist-changed" }, targetOrigin);
@@ -926,6 +972,7 @@ async function analyzeBrandAction() {
   store.searchResults = [];
   store.queryMetadata = null;
   store.searchMode = "direct";
+  store.activeSearchId = null;
   store.isAnalyzingBrand = true;
   render();
   try {
@@ -973,8 +1020,17 @@ app.addEventListener("click", (e) => {
     if (lastSimilarIds.length > 0) runSimilarSearch(lastSimilarIds);
   } else if (action === "analyze-brand") {
     analyzeBrandAction();
+  } else if (action === "toggle-search-history") {
+    isSearchHistoryOpen = !isSearchHistoryOpen;
+    const panel = app.querySelector("[data-metadata]");
+    if (panel) panel.hidden = !isSearchHistoryOpen;
+    target.classList.toggle("active", isSearchHistoryOpen);
+    target.setAttribute("aria-expanded", String(isSearchHistoryOpen));
   } else if (action === "reset-audience") {
     resetAudience();
+  } else if (action === "select-search") {
+    isSearchHistoryOpen = false;
+    if (store.selectSearch(target.dataset.searchId)) render();
   } else if (action === "match-type") {
     store.matchTypeFilter = target.dataset.matchType || "all";
     renderResults();
@@ -990,6 +1046,7 @@ app.addEventListener("click", (e) => {
     if (label) {
       label.textContent = adding ? "В шортлисте" : "В шортлист";
     }
+    renderDock();
     if (adding) {
       target.disabled = true;
       addAuthorToCrm(author)
@@ -998,12 +1055,17 @@ app.addEventListener("click", (e) => {
           store.toggleShortlist(author);
           target.classList.remove("in");
           if (label) label.textContent = "В шортлист";
+          renderDock();
           showToast(err.message || "Не удалось добавить автора в CRM", "error");
         })
         .finally(() => { target.disabled = false; });
     } else {
       showToast("Убрано из шортлиста");
     }
+  } else if (action === "go-shortlist") {
+    const targetUrl = `${getCrmBaseUrl()}/#/settings?tab=authors`;
+    if (window.parent !== window) window.parent.location.href = targetUrl;
+    else window.location.href = targetUrl;
   } else if (action === "toggle-explanation") {
     const card = target.closest(".author-card");
     if (!card) return;
@@ -1021,7 +1083,19 @@ app.addEventListener("click", (e) => {
   }
 });
 
+window.addEventListener("scroll", () => {
+  if (window.scrollY <= 0 || shortlistScrollCount >= 2) return;
+  const now = Date.now();
+  if (now - lastScrollAt > 180) shortlistScrollCount += 1;
+  lastScrollAt = now;
+  if (shortlistScrollCount >= 2) renderDock();
+}, { passive: true });
+
 document.addEventListener("click", (e) => {
+  const historyMore = e.target.closest(".search-history-more");
+  document.querySelectorAll(".search-history-more[open]").forEach((menu) => {
+    if (menu !== historyMore) menu.removeAttribute("open");
+  });
   const langDropdown = e.target.closest(".lang-dropdown");
   const langMenus = document.querySelectorAll(".lang-dropdown-menu");
   langMenus.forEach((menu) => {

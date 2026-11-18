@@ -63,13 +63,6 @@ const docBadgeCls = (ext: AuthorDocItem['ext']): string => {
   return 'bg-gray-100 text-gray-500';
 };
 
-const ratingFromEr = (er: number): string => {
-  if (er >= 5) return 'A';
-  if (er >= 3.5) return 'B';
-  if (er >= 2) return 'C';
-  return 'D';
-};
-
 const fmtDate = (iso: string): string => {
   const d = new Date(iso);
   return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -150,21 +143,38 @@ export default function AuthorProfile({ authorId, deals, onBack, onNewDeal, onOp
 
   useEffect(() => {
     let cancelled = false;
+    let requestInFlight = false;
     setLoading(true);
     setError(null);
     setProfile(null);
     setManagerNotes(loadNotes(authorId));
-    api.getCreatorProfile(authorId)
-      .then(p => {
-        if (cancelled) return;
-        setProfile(p);
-      })
-      .catch(e => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : 'Не удалось загрузить профиль');
-      })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+
+    const loadProfile = async (initial = false) => {
+      if (requestInFlight || (!initial && document.hidden)) return;
+      requestInFlight = true;
+      try {
+        const nextProfile = await api.getCreatorProfile(authorId);
+        if (!cancelled) {
+          setProfile(nextProfile);
+          setError(null);
+        }
+      } catch (e) {
+        if (!cancelled && initial) setError(e instanceof Error ? e.message : 'Не удалось загрузить профиль');
+      } finally {
+        requestInFlight = false;
+        if (!cancelled && initial) setLoading(false);
+      }
+    };
+
+    void loadProfile(true);
+    const refreshTimer = window.setInterval(() => void loadProfile(), 30_000);
+    const refreshOnFocus = () => void loadProfile();
+    window.addEventListener('focus', refreshOnFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(refreshTimer);
+      window.removeEventListener('focus', refreshOnFocus);
+    };
   }, [authorId]);
 
   const addNote = () => {
@@ -303,9 +313,6 @@ export default function AuthorProfile({ authorId, deals, onBack, onNewDeal, onOp
   const hue = Math.abs(Number(profile.id) * 137) % 360;
   const social = normalizeSocial(profile.platform.toLowerCase());
   const erPosts = profile.posts.slice(0, 12).reverse();
-  const roas = profile.cpm > 0 ? Math.max(1, Math.round((200 / profile.cpm) * 2.5 * 10) / 10) : 1;
-  const onTime = myDeals.length ? Math.round((myDeals.filter(d => d.stage >= 4).length / myDeals.length) * 100) : 0;
-  const rating = ratingFromEr(profile.static_avg_er);
   const hasActiveDeal = myDeals.some(d => d.stage >= 1 && d.stage <= 6);
   const currentStatus = profile.status === 'В архиве' ? 'В архиве' : profile.status === 'На паузе' ? 'На паузе' : hasActiveDeal ? 'В сделке' : 'Свободен';
 
@@ -331,7 +338,7 @@ export default function AuthorProfile({ authorId, deals, onBack, onNewDeal, onOp
             <div className="flex items-center gap-4 mt-2 text-[13px] font-semibold text-gray-500 flex-wrap">
               <span>Статус: <Badge tone={currentStatus === 'В архиве' ? 'gray' : currentStatus === 'В сделке' ? 'indigo' : 'green'}>{currentStatus}</Badge></span>
               <span>Подписчики: <b className="text-gray-900">{fmtNum(profile.subscribers_count)}</b></span>
-              <span>Ниша: <Badge tone="violet">{profile.category_path || 'Общее'}</Badge></span>
+              <span>Запрос: <Badge tone="violet">{profile.search_query || '—'}</Badge></span>
               <span>Средний ER: <b className="text-gray-900">{fmtEr(profile.static_avg_er)}</b></span>
               <span>Сделок: <b className="text-gray-900">{myDeals.length}</b></span>
             </div>
@@ -484,12 +491,12 @@ export default function AuthorProfile({ authorId, deals, onBack, onNewDeal, onOp
         <aside className="w-[300px] shrink-0 flex flex-col gap-4 sticky top-2">
           <Card className="p-5 text-center">
             <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wide">Рейтинг автора</div>
-            <div className="text-[48px] font-extrabold font-display text-emerald-500 leading-none mt-2">{rating}</div>
-            <div className="text-[11.5px] font-semibold text-gray-400 mt-1.5">На основе {myDeals.length} сделок</div>
+            <div className={`text-[48px] font-extrabold font-display leading-none mt-2 ${profile.rating ? 'text-emerald-500' : 'text-gray-300'}`}>{profile.rating || '—'}</div>
+            <div className="text-[11.5px] font-semibold text-gray-400 mt-1.5">{profile.rating ? `На основе ${myDeals.length} сделок` : 'Ожидаем данные'}</div>
             <div className="grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-gray-100">
-              <Metric icon={<TrendingUp size={13} />} v={`${roas}x`} k="ROAS" />
-              <Metric icon={<Target size={13} />} v={fmtEr(profile.static_avg_er)} k="Вовлеч." />
-              <Metric icon={<TrendingUp size={13} />} v={`${onTime}%`} k="В срок" />
+              <Metric icon={<TrendingUp size={13} />} v={profile.roas == null ? '—' : `${profile.roas}x`} k="ROAS" />
+              <Metric icon={<Target size={13} />} v={profile.static_avg_er > 0 ? fmtEr(profile.static_avg_er) : '—'} k="Вовлеч." />
+              <Metric icon={<TrendingUp size={13} />} v={profile.on_time == null ? '—' : `${profile.on_time}%`} k="В срок" />
             </div>
           </Card>
           <Card className="p-4">
@@ -498,24 +505,28 @@ export default function AuthorProfile({ authorId, deals, onBack, onNewDeal, onOp
               <div>
                 <div className="flex items-center justify-between text-[12px] mb-1">
                   <span className="font-semibold text-gray-500">CPM автора</span>
-                  <span className="font-bold text-gray-900 tabular-nums">{profile.cpm} ₽ <span className="text-gray-300">/ рынок 220 ₽</span></span>
+                  <span className="font-bold text-gray-900 tabular-nums">{profile.cpm > 0 && profile.market_cpm != null && profile.market_cpm > 0 ? <>{profile.cpm} ₽ <span className="text-gray-300">/ рынок {profile.market_cpm} ₽</span></> : '—'}</span>
                 </div>
                 <div className="h-2 rounded-full bg-gray-100 overflow-hidden relative">
-                  <div className="absolute inset-y-0 left-0 rounded-full bg-indigo-500 bar-grow" style={{ width: `${Math.min(100, (profile.cpm / 350) * 100)}%` }} />
-                  <div className="absolute inset-y-0 w-[2px] bg-gray-400" style={{ left: `${(220 / 350) * 100}%` }} />
+                  {profile.cpm > 0 && profile.market_cpm != null && profile.market_cpm > 0 && <>
+                    <div className="absolute inset-y-0 left-0 rounded-full bg-indigo-500 bar-grow" style={{ width: `${Math.min(100, (profile.cpm / Math.max(profile.cpm, profile.market_cpm)) * 100)}%` }} />
+                    <div className="absolute inset-y-0 w-[2px] bg-gray-400" style={{ left: `${(profile.market_cpm / Math.max(profile.cpm, profile.market_cpm)) * 100}%` }} />
+                  </>}
                 </div>
-                <div className="flex items-center gap-1 text-[11px] font-bold mt-1">{profile.cpm === 0 ? <span className="text-gray-400">Нет данных по CPM</span> : profile.cpm <= 220 ? <><ArrowDownRight size={11} className="text-emerald-600" /><span className="text-emerald-600">Выгодно — на {Math.round((1 - profile.cpm / 220) * 100)}% ниже рынка</span></> : <><ArrowUpRight size={11} className="text-orange-500" /><span className="text-orange-500">На {Math.round((profile.cpm / 220 - 1) * 100)}% выше рынка</span></>}</div>
+                <div className="flex items-center gap-1 text-[11px] font-bold mt-1">{profile.cpm > 0 && profile.market_cpm != null && profile.market_cpm > 0 ? (profile.cpm <= profile.market_cpm ? <><ArrowDownRight size={11} className="text-emerald-600" /><span className="text-emerald-600">Выгодно — на {Math.round((1 - profile.cpm / profile.market_cpm) * 100)}% ниже рынка</span></> : <><ArrowUpRight size={11} className="text-orange-500" /><span className="text-orange-500">На {Math.round((profile.cpm / profile.market_cpm - 1) * 100)}% выше рынка</span></>) : <span className="text-gray-400">Ожидаем данные</span>}</div>
               </div>
               <div>
                 <div className="flex items-center justify-between text-[12px] mb-1">
                   <span className="font-semibold text-gray-500">ER автора</span>
-                  <span className="font-bold text-gray-900 tabular-nums">{fmtEr(profile.static_avg_er)} <span className="text-gray-300">/ рынок 3.5%</span></span>
+                  <span className="font-bold text-gray-900 tabular-nums">{profile.static_avg_er > 0 && profile.market_er != null && profile.market_er > 0 ? <>{fmtEr(profile.static_avg_er)} <span className="text-gray-300">/ рынок {profile.market_er}%</span></> : '—'}</span>
                 </div>
                 <div className="h-2 rounded-full bg-gray-100 overflow-hidden relative">
-                  <div className="absolute inset-y-0 left-0 rounded-full bg-emerald-500 bar-grow" style={{ width: `${Math.min(100, (profile.static_avg_er / 8) * 100)}%` }} />
-                  <div className="absolute inset-y-0 w-[2px] bg-gray-400" style={{ left: `${(3.5 / 8) * 100}%` }} />
+                  {profile.static_avg_er > 0 && profile.market_er != null && profile.market_er > 0 && <>
+                    <div className="absolute inset-y-0 left-0 rounded-full bg-emerald-500 bar-grow" style={{ width: `${Math.min(100, (profile.static_avg_er / Math.max(profile.static_avg_er, profile.market_er)) * 100)}%` }} />
+                    <div className="absolute inset-y-0 w-[2px] bg-gray-400" style={{ left: `${(profile.market_er / Math.max(profile.static_avg_er, profile.market_er)) * 100}%` }} />
+                  </>}
                 </div>
-                <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-600 mt-1"><ArrowUpRight size={11} />{profile.static_avg_er >= 3.5 ? 'Выше среднего' : 'Ниже среднего'}</div>
+                <div className={`flex items-center gap-1 text-[11px] font-bold mt-1 ${profile.static_avg_er > 0 && profile.market_er != null && profile.market_er > 0 ? 'text-emerald-600' : 'text-gray-400'}`}>{profile.static_avg_er > 0 && profile.market_er != null && profile.market_er > 0 ? <><ArrowUpRight size={11} />{profile.static_avg_er >= profile.market_er ? 'Выше среднего' : 'Ниже среднего'}</> : 'Ожидаем данные'}</div>
               </div>
             </div>
           </Card>

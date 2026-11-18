@@ -167,8 +167,11 @@ const PlanCard = ({ plan, onPay, paying }) => {
   const limits = Object.entries(plan.limits || {}).filter(([, v]) => typeof v === "number" && v > 0)
     .map(([k, v]) => `${LIMIT_TITLES[k] || k}: ${v}`);
   const features = Object.entries(plan.features || {});
-  const included = features.filter(([, on]) => on).map(([k]) => FEATURE_TITLES[k] || k);
-  const excluded = features.filter(([, on]) => !on).map(([k]) => FEATURE_TITLES[k] || k);
+  const included = [
+    "Полная база авторов",
+    ...features.filter(([k, on]) => on && k !== "full_author_database").map(([k]) => FEATURE_TITLES[k] || k),
+  ];
+  const excluded = features.filter(([k, on]) => !on && k !== "full_author_database").map(([k]) => FEATURE_TITLES[k] || k);
 
   return (
     <div className={`card p-6 flex flex-col gap-4 ${disabled ? "opacity-60" : ""}`}>

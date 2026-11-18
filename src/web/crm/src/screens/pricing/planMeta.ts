@@ -15,6 +15,7 @@ export const PLAN_DESCRIPTIONS: Record<string, string> = {
 };
 
 export const FEATURE_TITLES: Record<string, string> = {
+  full_author_database: 'Полная база авторов',
   automation_dialogs: 'Автоматизация диалогов',
   automation_contracts: 'Автоматизация договоров',
   automation_marking: 'Автоматизация маркировки',
@@ -57,12 +58,14 @@ export const planLimits = (plan: SubscriptionPlanItem): string[] =>
     .filter(([, value]) => typeof value === 'number' && value > 0)
     .map(([key, value]) => `${LIMIT_TITLES[key] ?? key}: ${value}`);
 
-export const planIncludedFeatures = (plan: SubscriptionPlanItem): string[] =>
-  Object.entries(plan.features ?? {})
-    .filter(([, enabled]) => enabled)
-    .map(([key]) => FEATURE_TITLES[key] ?? key);
+export const planIncludedFeatures = (plan: SubscriptionPlanItem): string[] => [
+  ...(plan.name !== 'trial' ? [FEATURE_TITLES.full_author_database] : []),
+  ...Object.entries(plan.features ?? {})
+    .filter(([key, enabled]) => enabled && key !== 'full_author_database')
+    .map(([key]) => FEATURE_TITLES[key] ?? key),
+];
 
 export const planExcludedFeatures = (plan: SubscriptionPlanItem): string[] =>
   Object.entries(plan.features ?? {})
-    .filter(([, enabled]) => !enabled)
+    .filter(([key, enabled]) => !enabled && key !== 'full_author_database')
     .map(([key]) => FEATURE_TITLES[key] ?? key);

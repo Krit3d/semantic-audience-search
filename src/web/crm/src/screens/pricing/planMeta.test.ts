@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planLimits } from './planMeta';
+import { planExcludedFeatures, planIncludedFeatures, planLimits } from './planMeta';
 import type { SubscriptionPlanItem } from '../../services/api';
 
 function plan(name: string, limits: Record<string, number>): SubscriptionPlanItem {
@@ -27,5 +27,22 @@ describe('planLimits', () => {
       'Instagram-аккаунтов для связи: 10',
       'Диалогов с авторами в месяц: 1000',
     ]);
+  });
+});
+
+describe('planIncludedFeatures', () => {
+  it.each(['basic', 'pro', 'enterprise'])('shows the full author database for the paid %s plan', (name) => {
+    expect(planIncludedFeatures(plan(name, {}))).toEqual(['Полная база авторов']);
+  });
+
+  it('does not add the full author database to trial', () => {
+    expect(planIncludedFeatures(plan('trial', {}))).toEqual([]);
+  });
+
+  it('does not duplicate a full author database feature returned by the API', () => {
+    const paidPlan = plan('basic', {});
+    paidPlan.features = { full_author_database: true };
+    expect(planIncludedFeatures(paidPlan)).toEqual(['Полная база авторов']);
+    expect(planExcludedFeatures(paidPlan)).toEqual([]);
   });
 });

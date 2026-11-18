@@ -443,38 +443,25 @@ async def test_anonymous_search_without_contacts_is_allowed():
     assert response.items == []
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("plan_name", ["basic", "pro"])
-async def test_active_paid_plans_have_unlimited_author_results(plan_name: str) -> None:
-    class Session:
-        async def __aenter__(self) -> "Session":
-            return self
-
-        async def __aexit__(self, *_args: object) -> None:
-            return None
-
-        async def scalar(self, _statement: object) -> str:
-            return plan_name
-
+@pytest.mark.parametrize("plan_id", [1, 2, 3, 999])
+def test_all_active_non_trial_plans_have_unlimited_author_results(plan_id: int) -> None:
     user = SimpleNamespace(
         is_admin=False,
         subscription_status="active",
         subscription_expires_at=datetime.now(timezone.utc) + timedelta(days=1),
-        plan_id=1,
+        plan_id=plan_id,
     )
-    db = SimpleNamespace(async_session=lambda: Session())
-    assert await has_unlimited_author_results(user, db) is True
+    assert has_unlimited_author_results(user) is True
 
 
-@pytest.mark.asyncio
-async def test_trial_keeps_limited_author_results():
+def test_trial_keeps_limited_author_results() -> None:
     user = SimpleNamespace(
         is_admin=False,
         subscription_status="trial",
         subscription_expires_at=datetime.now(timezone.utc) + timedelta(days=1),
         plan_id=1,
     )
-    assert await has_unlimited_author_results(user, None) is False
+    assert has_unlimited_author_results(user) is False
 
 
 @pytest.mark.asyncio

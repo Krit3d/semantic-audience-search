@@ -49,9 +49,12 @@ function TrialBanner({ sub, onActivated }: { sub: SubscriptionStatusInfo | null;
 function PlanCard({ plan, onPay }: { plan: SubscriptionPlanItem; onPay: (name: string) => void }) {
   const disabled = !plan.is_active;
   const limits = planLimits(plan);
-  const features = Object.entries(plan.features)
-    .filter(([, enabled]) => enabled)
-    .map(([key]) => FEATURE_TITLES[key] ?? key);
+  const features = [
+    FEATURE_TITLES.full_author_database,
+    ...Object.entries(plan.features)
+      .filter(([key, enabled]) => enabled && key !== 'full_author_database')
+      .map(([key]) => FEATURE_TITLES[key] ?? key),
+  ];
 
   return (
     <div className={`rounded-2xl border p-5 flex flex-col gap-3 w-[260px] ${disabled ? 'border-gray-200 bg-gray-50 opacity-60' : 'border-indigo-100 bg-white shadow-sm'}`}>

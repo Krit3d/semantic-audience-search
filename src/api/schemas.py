@@ -493,7 +493,8 @@ class CrmLoginResponse(BaseModel):
 class CrmUserResponse(BaseModel):
     id: int = Field(description="User identifier")
     email: str = Field(description="User email")
-    name: str = Field(description="Display name")
+    name: str = Field(description="User login or nickname")
+    full_name: str | None = Field(default=None, description="User real name for documents")
     is_admin: bool = Field(description="Administrator flag")
     instagram_username: str | None = None
     phone: str | None = None
@@ -501,10 +502,11 @@ class CrmUserResponse(BaseModel):
 
 class CrmProfileUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=100)
+    full_name: str | None = Field(default=None, max_length=100)
     phone: str | None = Field(default=None, max_length=50)
     instagram_username: str | None = Field(default=None, max_length=255)
 
-    @field_validator("name")
+    @field_validator("name", "full_name")
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
         return value.strip() or None if value is not None else None

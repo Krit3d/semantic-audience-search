@@ -45,16 +45,20 @@ def test_invalid_profile_phone_is_rejected() -> None:
         CrmProfileUpdateRequest(phone="not-a-phone")
 
 
-def test_profile_name_is_trimmed() -> None:
-    assert CrmProfileUpdateRequest(name="  Мария  ").name == "Мария"
+def test_profile_login_and_real_name_are_trimmed() -> None:
+    payload = CrmProfileUpdateRequest(name="  owner  ", full_name="  Мария Иванова  ")
+    assert payload.name == "owner"
+    assert payload.full_name == "Мария Иванова"
+    assert CrmProfileUpdateRequest(full_name="   ").full_name is None
 
 
 @pytest.mark.asyncio
-async def test_profile_update_saves_name_and_phone_without_clearing_instagram() -> None:
+async def test_profile_update_saves_login_real_name_and_phone_without_clearing_instagram() -> None:
     user = SimpleNamespace(
         id=1,
         email="owner@example.com",
         name="Владелец",
+        full_name=None,
         is_admin=False,
         instagram_username="owner_profile",
         billing_phone=None,
@@ -77,11 +81,17 @@ async def test_profile_update_saves_name_and_phone_without_clearing_instagram() 
     session = Session()
     db = SimpleNamespace(async_session=lambda: session)
     response = await update_crm_me(
-        CrmProfileUpdateRequest(name="Мария", phone="+7 999 888-77-66"),
+        CrmProfileUpdateRequest(
+            name="owner",
+            full_name="Мария Иванова",
+            phone="+7 999 888-77-66",
+        ),
         user,
         db,
     )
-    assert response.name == "Мария"
+    assert response.name == "owner"
+    assert response.full_name == "Мария Иванова"
     assert response.phone == "+79998887766"
     assert response.instagram_username == "owner_profile"
+    assert user.full_name == "Мария Иванова"
     assert user.billing_phone == "+79998887766"

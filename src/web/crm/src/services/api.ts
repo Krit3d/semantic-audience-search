@@ -946,7 +946,7 @@ export const api = {
     });
   },
 
-  async updateProfile(payload: { name: string; phone: string }): Promise<Record<string, unknown>> {
+  async updateProfile(payload: { name: string; full_name: string; phone: string }): Promise<Record<string, unknown>> {
     return request<Record<string, unknown>>('/auth/me', {
       method: 'PATCH',
       body: JSON.stringify(payload),

@@ -72,7 +72,7 @@ async def crm_login(
         _set_auth_cookie(response, request.app.state.settings)
         return CrmLoginResponse(
             token=access_token,
-            user={"id": user.id, "email": user.email, "name": user.name or user.email.split("@")[0], "is_admin": user.is_admin, "phone": user.billing_phone},
+            user={"id": user.id, "email": user.email, "name": user.name or user.email.split("@")[0], "full_name": user.full_name, "is_admin": user.is_admin, "phone": user.billing_phone},
         )
 
     try:
@@ -110,6 +110,7 @@ async def crm_login(
         user_name = user.name or user_email.split("@")[0]
         user_is_admin = user.is_admin
         user_phone = user.billing_phone
+        user_full_name = user.full_name
     access_token = create_access_token(
         {"sub": user_email, "user_id": user_id},
         request.app.state.settings.secret_key,
@@ -117,7 +118,7 @@ async def crm_login(
     _set_auth_cookie(response, request.app.state.settings)
     return CrmLoginResponse(
         token=access_token,
-        user={"id": user_id, "email": user_email, "name": user_name, "is_admin": user_is_admin, "phone": user_phone},
+        user={"id": user_id, "email": user_email, "name": user_name, "full_name": user_full_name, "is_admin": user_is_admin, "phone": user_phone},
     )
 
 
@@ -149,6 +150,7 @@ async def crm_register(
         user_name = user.name or user_email.split("@")[0]
         user_is_admin = user.is_admin
         user_phone = user.billing_phone
+        user_full_name = user.full_name
 
     access_token = create_access_token(
         {"sub": user_email, "user_id": user_id},
@@ -167,7 +169,7 @@ async def crm_register(
         logger.exception("Failed to send registration email to user %s", user_id)
     return CrmLoginResponse(
         token=access_token,
-        user={"id": user_id, "email": user_email, "name": user_name, "is_admin": user_is_admin, "phone": user_phone},
+        user={"id": user_id, "email": user_email, "name": user_name, "full_name": user_full_name, "is_admin": user_is_admin, "phone": user_phone},
     )
 
 @router.get("/me", response_model=CrmUserResponse)
@@ -176,6 +178,7 @@ async def crm_me(current_user: User = Depends(get_current_user)) -> CrmUserRespo
         id=current_user.id,
         email=current_user.email,
         name=current_user.name or current_user.email.split("@")[0],
+        full_name=current_user.full_name,
         is_admin=current_user.is_admin,
         instagram_username=current_user.instagram_username,
         phone=current_user.billing_phone,
@@ -194,6 +197,8 @@ async def update_crm_me(
             raise HTTPException(status_code=404, detail="Пользователь не найден")
         if "name" in payload.model_fields_set:
             user.name = payload.name
+        if "full_name" in payload.model_fields_set:
+            user.full_name = payload.full_name
         if "phone" in payload.model_fields_set:
             user.billing_phone = payload.phone
         if "instagram_username" in payload.model_fields_set:
@@ -203,6 +208,7 @@ async def update_crm_me(
             id=user.id,
             email=user.email,
             name=user.name or user.email.split("@")[0],
+            full_name=user.full_name,
             is_admin=user.is_admin,
             instagram_username=user.instagram_username,
             phone=user.billing_phone,

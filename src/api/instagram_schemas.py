@@ -9,7 +9,7 @@ class InstagramAccountCreateRequest(BaseModel):
     login: str = Field(strict=True, min_length=1, max_length=254)
     password: str = Field(strict=True, min_length=1, max_length=1024)
     country: str | None = Field(default=None, strict=True, min_length=2, max_length=2)
-    two_factor: str | None = Field(default=None, strict=True, min_length=1, max_length=64)
+    two_factor: str = Field(strict=True, min_length=1, max_length=64)
     brand_id: int | None = Field(default=None, strict=True, gt=0)
 
     @field_validator("login")
@@ -30,6 +30,14 @@ class InstagramAccountCreateRequest(BaseModel):
             raise ValueError("country must contain two Latin letters")
         if normalized == "ru":
             raise ValueError("country ru is not supported")
+        return normalized
+
+    @field_validator("two_factor")
+    @classmethod
+    def normalize_two_factor(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("two_factor must not be empty")
         return normalized
 
 

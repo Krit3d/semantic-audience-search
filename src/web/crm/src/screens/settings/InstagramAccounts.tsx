@@ -310,7 +310,7 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
         login: login.trim(),
         password,
         ...(country ? { country } : {}),
-        ...(code.trim() ? { two_factor: code.trim() } : {}),
+        two_factor: code.trim(),
         ...(brandId ? { brand_id: Number(brandId) } : {}),
       };
       const updated = account
@@ -334,7 +334,7 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
   };
 
   const brandOptions = [{ v: '', label: 'Без бренда' }, ...brands.map(item => ({ v: String(item.id), label: item.name }))];
-  const valid = Boolean(account || (login.trim() && password)) && (!passwordRequired || password) && (!codeRequired || code);
+  const valid = Boolean(account || (login.trim() && password && code.trim())) && (!passwordRequired || password) && (!codeRequired || code);
 
   return (
     <>
@@ -371,10 +371,10 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
           )}
           {(codeRequired || !account) && (
             <div className="flex flex-col gap-1">
-              <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">Код 2FA (резервный)
-                <input value={code} onChange={event => setCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" className="h-9 px-3 rounded-lg border border-line text-[13.5px] text-ink outline-none focus:border-brand-400" />
+              <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">Резервный код 2FA (обязательно)
+                <input value={code} onChange={event => setCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" required className="h-9 px-3 rounded-lg border border-line text-[13.5px] text-ink outline-none focus:border-brand-400" />
               </label>
-              <p className="m-0 text-[12px] leading-relaxed text-muted">Если у вас включена двухфакторная авторизация — введите один из резервных кодов. <button type="button" onClick={() => setVideoOpen(true)} className="font-bold text-ink underline underline-offset-2 hover:text-brand-600 focus-visible:outline-2 focus-visible:outline-brand-400">Где взять резервный код?</button> Если 2FA не включена — оставьте поле пустым.</p>
+              <p className="m-0 text-[12px] leading-relaxed text-muted">Для добавления аккаунта включите двухфакторную авторизацию в Instagram и введите один из резервных кодов. Без резервного кода добавить аккаунт нельзя. <button type="button" onClick={() => setVideoOpen(true)} className="font-bold text-ink underline underline-offset-2 hover:text-brand-600 focus-visible:outline-2 focus-visible:outline-brand-400">Где взять резервный код?</button></p>
               {fieldError === 'two_factor' && <span className="text-[11.5px] font-semibold text-red-600">{error}</span>}
             </div>
           )}

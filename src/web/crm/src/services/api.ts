@@ -595,7 +595,7 @@ export interface InstagramAccountPayload {
   login: string;
   password: string;
   country?: string;
-  two_factor?: string;
+  two_factor: string;
   brand_id?: number;
 }
 

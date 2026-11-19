@@ -102,11 +102,15 @@ async def test_add_account_passes_valid_payload_to_service() -> None:
 @pytest.mark.parametrize(
     ("payload", "field"),
     [
-        ({"login": "creator", "password": "private", "country": "ru"}, "country"),
-        ({"login": "creator", "password": "private", "country": "r1"}, "country"),
-        ({"login": "creator", "password": "private", "country": "de", "unknown": True}, "unknown"),
-        ({"login": "creator", "password": 42}, "password"),
-        ({"login": "   ", "password": "private"}, "login"),
+        ({"login": "creator", "password": "private", "country": "ru", "two_factor": "123456"}, "country"),
+        ({"login": "creator", "password": "private", "country": "r1", "two_factor": "123456"}, "country"),
+        ({"login": "creator", "password": "private", "country": "de", "two_factor": "123456", "unknown": True}, "unknown"),
+        ({"login": "creator", "password": 42, "two_factor": "123456"}, "password"),
+        ({"login": "   ", "password": "private", "two_factor": "123456"}, "login"),
+        ({"login": "creator", "password": "private"}, "two_factor"),
+        ({"login": "creator", "password": "private", "two_factor": None}, "two_factor"),
+        ({"login": "creator", "password": "private", "two_factor": ""}, "two_factor"),
+        ({"login": "creator", "password": "private", "two_factor": "   "}, "two_factor"),
     ],
 )
 async def test_invalid_add_payload_returns_400(payload: dict, field: str) -> None:

@@ -69,14 +69,18 @@ describe('InstagramAccounts', () => {
     expect(await screen.findByText('Instagram-аккаунтов пока нет')).toBeInTheDocument();
   });
 
-  it('submits add form without exposing secrets', async () => {
+  it('requires a backup code and submits add form without exposing secrets', async () => {
     mockedApi.addInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
     const user = userEvent.setup();
     render(<InstagramAccounts />);
     await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
     await user.type(screen.getByLabelText('Логин Instagram (юзернейм)'), 'creator');
     await user.type(screen.getByLabelText('Пароль'), 'private-password');
-    await user.type(screen.getByLabelText(/2FA/), '123456');
+    const backupCode = screen.getByLabelText(/2FA/);
+    expect(backupCode).toBeRequired();
+    expect(screen.getByText(/Без резервного кода добавить аккаунт нельзя/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Добавить' })).toBeDisabled();
+    await user.type(backupCode, '123456');
     await user.click(screen.getByRole('button', { name: 'Добавить' }));
     await waitFor(() => expect(mockedApi.addInstagramAccount).toHaveBeenCalledWith({ login: 'creator', password: 'private-password', country: 'us', two_factor: '123456' }));
     expect(screen.queryByDisplayValue('private-password')).not.toBeInTheDocument();
@@ -104,6 +108,7 @@ describe('InstagramAccounts', () => {
     await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
     await user.type(screen.getByLabelText('Логин Instagram (юзернейм)'), 'creator');
     await user.type(screen.getByLabelText('Пароль'), 'private-password');
+    await user.type(screen.getByLabelText(/2FA/), '123456');
     const submit = screen.getByRole('button', { name: 'Добавить' });
     await user.click(submit);
     expect(screen.getByRole('button', { name: 'Отправляем…' })).toBeDisabled();

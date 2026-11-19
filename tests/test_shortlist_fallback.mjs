@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { addAuthorToCrmShortlist } from "../src/web/search/js/shortlist.js";
+import { addAuthorToCrmShortlist, getAuthorSearchQuery } from "../src/web/search/js/shortlist.js";
 
 function apiDouble(exportError = null) {
   const calls = { exported: [], manual: [] };
@@ -16,6 +16,41 @@ function apiDouble(exportError = null) {
     },
   };
 }
+
+test("в CRM сохраняется описание бренда, а не сформулированный ИИ портрет ЦА", () => {
+  const store = {
+    searchMode: "direct",
+    brandDescription: "Натуральная косметика для чувствительной кожи",
+    searchQuery: "Женщины 25–45 лет с чувствительной кожей",
+    targetAudienceDescription: "Женщины 25–45 лет с чувствительной кожей",
+    queryMetadata: { original_query: "Женщины 25–45 лет с чувствительной кожей" },
+  };
+
+  assert.equal(getAuthorSearchQuery(store), "Натуральная косметика для чувствительной кожи");
+});
+
+test("портрет ЦА не подставляется вместо отсутствующего описания бренда", () => {
+  const store = {
+    searchMode: "direct",
+    brandDescription: "",
+    searchQuery: "Мужчины 30–50 лет, владельцы автомобилей",
+    targetAudienceDescription: "Мужчины 30–50 лет, владельцы автомобилей",
+    queryMetadata: { original_query: "Мужчины 30–50 лет, владельцы автомобилей" },
+  };
+
+  assert.equal(getAuthorSearchQuery(store), "");
+});
+
+test("для поиска похожих авторов сохраняется запрос с исходными профилями", () => {
+  const store = {
+    searchMode: "similar",
+    brandDescription: "Прежнее описание бренда",
+    searchQuery: "Похожие на @first, @second",
+    queryMetadata: null,
+  };
+
+  assert.equal(getAuthorSearchQuery(store), "Похожие на @first, @second");
+});
 
 test("существующий автор добавляется в шорт-лист без ручного создания", async () => {
   const api = apiDouble();

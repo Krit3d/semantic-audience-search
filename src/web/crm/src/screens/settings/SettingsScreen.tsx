@@ -113,11 +113,6 @@ const showDownloadError = (toast: ReturnType<typeof useToast>) => {
   toast('err', 'Не удалось сформировать Excel-файл. Попробуйте ещё раз.');
 };
 
-const openSimilarSearch = (accountIds: string[]) => {
-  const params = new URLSearchParams({ similar: accountIds.slice(0, 50).join(','), from: 'crm' });
-  window.location.hash = `#/search?${params.toString()}`;
-};
-
 export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
   user: Record<string, unknown> | null;
   onOpenBrand: (brandId: number) => void;
@@ -186,7 +181,7 @@ export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
       <div className="px-6 pt-5 pb-8 flex flex-col gap-4 max-w-[1200px]">
         <div>
           <h1 className="text-[22px] font-collab font-semibold text-ink">Настройки профиля</h1>
-          <p className="text-[12.5px] font-medium text-muted mt-1">Имя, телефон и почта аккаунта</p>
+          <p className="text-[12.5px] font-medium text-muted mt-1">Логин, имя и телефон аккаунта</p>
         </div>
 
         <ProfileCard user={user} onUserUpdated={onUserUpdated} />
@@ -434,12 +429,15 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
   const [recommendationsError, setRecommendationsError] = useState(false);
   const [recommendationsRevision, setRecommendationsRevision] = useState(0);
+  const [recommendationAccountIds, setRecommendationAccountIds] = useState<string[]>([]);
 
   const shortSet = useMemo(() => new Set(shortlist.map(s => s.account_id)), [shortlist]);
 
   useEffect(() => {
     if (tab !== 'similar') return undefined;
-    const accountIds = shortlist.map(item => item.account_id).slice(0, 50);
+    const accountIds = (recommendationAccountIds.length > 0
+      ? recommendationAccountIds
+      : shortlist.map(item => item.account_id)).slice(0, 50);
     if (accountIds.length === 0) {
       setRecommendations([]);
       setRecommendationsLoading(false);
@@ -462,7 +460,7 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
         setRecommendationsError(true);
       });
     return () => { active = false; };
-  }, [tab, shortlist, recommendationsRevision]);
+  }, [tab, shortlist, recommendationAccountIds, recommendationsRevision]);
 
   const allRows = useMemo((): AuthorRow[] => {
     if (tab === 'similar') {
@@ -570,7 +568,7 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
           <button type="button" role="tab" aria-selected={tab === 'short'} onClick={() => { setTab('short'); setSel([]); setQueryFilter('all'); }} className={tabCls(tab === 'short')}>
             Шорт-лист<span className={cntCls(tab === 'short')}>{shortlist.length}</span>
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'similar'} onClick={() => { setTab('similar'); setSel([]); setQueryFilter('all'); }} className={tabCls(tab === 'similar')}>
+          <button type="button" role="tab" aria-selected={tab === 'similar'} onClick={() => { setRecommendationAccountIds([]); setTab('similar'); setSel([]); setQueryFilter('all'); }} className={tabCls(tab === 'similar')}>
             Рекомендуем похожих<span className={cntCls(tab === 'similar')}>{recommendations.length}</span>
           </button>
         </div>
@@ -613,7 +611,7 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
       {sel.length > 0 && (
         <div className="mx-4 mt-3 flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl bg-brand-900 text-white">
           <span className="text-[13px] font-bold">Выбрано: {sel.length}</span>
-          {tab === 'short' && <button type="button" onClick={() => openSimilarSearch(sel)}
+          {tab === 'short' && <button type="button" onClick={() => { setRecommendationAccountIds(sel); setTab('similar'); setSel([]); setQueryFilter('all'); }}
             className="ml-auto h-8 px-3 rounded-lg bg-white text-brand-900 text-[12.5px] font-bold hover:bg-brand-50 transition-colors">Найти похожих</button>}
           <button type="button" onClick={bulkToShort} className={'h-8 px-3 rounded-lg border border-brand-500 text-brand-100 text-[12.5px] font-semibold hover:bg-brand-800 transition-colors ' + (tab === 'similar' ? 'ml-auto' : '')}>В шорт-лист</button>
           {tab === 'short' && <button type="button" onClick={bulkFromShort} className="h-8 px-3 rounded-lg border border-brand-500 text-brand-100 text-[12.5px] font-semibold hover:bg-brand-800 transition-colors">Убрать из шорт-листа</button>}

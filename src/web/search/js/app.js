@@ -6,7 +6,7 @@ import {
   showToast,
 } from "./render.js";
 import { AppStore, DEFAULT_COUNTRIES } from "./store.js";
-import { addAuthorToCrmShortlist } from "./shortlist.js";
+import { addAuthorToCrmShortlist, getAuthorSearchQuery } from "./shortlist.js";
 
 const ESC_AMP = String.fromCharCode(38);
 const ESC_LT = String.fromCharCode(60);
@@ -952,7 +952,7 @@ async function addAuthorToCrm(author) {
     userEmail = user.email || "";
   } catch {
   }
-  const searchQuery = store.searchQuery || store.queryMetadata?.original_query || store.targetAudienceDescription;
+  const searchQuery = getAuthorSearchQuery(store);
   await addAuthorToCrmShortlist(api, author, userEmail, searchQuery);
   if (window.parent !== window) {
     const targetOrigin = new URL(getCrmBaseUrl(), window.location.origin).origin;

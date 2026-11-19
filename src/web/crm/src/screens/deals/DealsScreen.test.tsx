@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import DealsScreen from './DealsScreen';
@@ -292,3 +292,46 @@ describe('DealsScreen card actions', () => {
     expect(setDeals).toHaveBeenCalled();
   });
 });
+
+
+describe('DealsScreen kanban scrolling', () => {
+  it('scrolls horizontally with the mouse wheel while dragging a deal', async () => {
+    renderScreen();
+    const board = await screen.findByTestId('kanban-board');
+    Object.defineProperties(board, {
+      scrollWidth: { configurable: true, value: 1900 },
+      clientWidth: { configurable: true, value: 1000 },
+    });
+    board.scrollLeft = 0;
+
+    const card = screen.getByTitle('Перетащите на другой этап');
+    fireEvent.dragStart(card, { dataTransfer: { effectAllowed: '' } });
+    const notPrevented = fireEvent.wheel(board, { deltaY: 120 });
+
+    expect(notPrevented).toBe(false);
+    expect(board.scrollLeft).toBe(120);
+    expect(board).toHaveClass('scroll-none', 'overflow-y-hidden');
+    expect(screen.getByRole('button', { name: 'Канбан' })).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+
+  it('keeps native vertical wheel scrolling inside an overflowing column', async () => {
+    renderScreen();
+    const board = await screen.findByTestId('kanban-board');
+    Object.defineProperties(board, {
+      scrollWidth: { configurable: true, value: 1900 },
+      clientWidth: { configurable: true, value: 1000 },
+    });
+    board.scrollLeft = 100;
+    const column = board.querySelector<HTMLElement>('[data-kanban-column-scroll]')!;
+    Object.defineProperties(column, {
+      scrollHeight: { configurable: true, value: 900 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+
+    const notPrevented = fireEvent.wheel(column, { deltaY: 120 });
+
+    expect(notPrevented).toBe(true);
+    expect(board.scrollLeft).toBe(100);
+  });

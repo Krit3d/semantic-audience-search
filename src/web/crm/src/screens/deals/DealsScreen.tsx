@@ -98,6 +98,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   const [repeatingDealId, setRepeatingDealId] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<KanbanCard | null>(null);
+  const kanbanRef = useRef<HTMLDivElement | null>(null);
   const pendingDrops = useRef(new Set<string>());
 
   const loadShortlist = () => {
@@ -116,6 +117,28 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   }, []);
 
   useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
+
+  useEffect(() => {
+    const board = kanbanRef.current;
+    if (!board) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || board.scrollWidth <= board.clientWidth) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const column = target?.closest('[data-kanban-column-scroll]');
+      if (event.deltaY && column && column.scrollHeight > column.clientHeight) return;
+      const rawDelta = event.deltaX || event.deltaY;
+      if (!rawDelta) return;
+      const delta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? rawDelta * 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? rawDelta * board.clientWidth
+          : rawDelta;
+      event.preventDefault();
+      board.scrollLeft += delta;
+    };
+    board.addEventListener('wheel', onWheel, { passive: false });
+    return () => board.removeEventListener('wheel', onWheel);
+  }, [view, dealsStatus, shortlist]);
 
   const showUndo = (text: string, run: () => void) => {
     if (undoTimer.current) clearTimeout(undoTimer.current);
@@ -355,7 +378,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
         <div className="flex items-center gap-2 mt-2.5 pt-2 border-t border-gray-100">
           {d.stage === 6 ? (
             <button type="button" onClick={() => repeatDeal(d)} disabled={repeatingDealId === d.id}
-              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-lg border border-brand-200 bg-brand-50 text-brand-700 text-[12px] font-bold hover:bg-brand-100 disabled:opacity-60 transition-colors">
+              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-lg border border-brand-200 bg-brand-50 text-brand-700 text-[11px] font-bold hover:bg-brand-100 disabled:opacity-60 transition-colors">
               <Repeat2 size={14} strokeWidth={2.2} className="shrink-0" />{repeatingDealId === d.id ? 'Создаём…' : 'Повторить сделку'}
             </button>
           ) : (
@@ -409,7 +432,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
           </button>
         </div>
       )}
-      <div className="flex-1 min-h-0 overflow-y-auto scroll-thin px-2 pb-2 flex flex-col gap-2">
+      <div data-kanban-column-scroll className="flex-1 min-h-0 overflow-y-auto scroll-thin px-2 pb-2 flex flex-col gap-2">
         {cards.map(c => c.kind === 'short' ? renderShortCard(c) : renderDealCard(c.deal))}
         {cards.length === 0 && (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-4 py-6 text-gray-300">
@@ -485,7 +508,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
       )}
 
       {dealsStatus !== 'error' && !loading && view === 'kanban' && (
-        <div className="flex-1 min-h-0 overflow-x-auto scroll-thin px-4 pb-4 pt-1">
+        <div ref={kanbanRef} data-testid="kanban-board" className="flex-1 min-w-0 min-h-0 w-full overflow-x-auto overflow-y-hidden scroll-none px-4 pb-4 pt-1">
           <div className="flex gap-3 h-full w-max min-w-full">
             {kanbanColumn(SHORTLIST_STAGE, 'Шорт-лист', '#8B5CF6', [...shortCards, ...stage7Deals.map(d => ({ kind: 'deal' as const, key: `d${d.id}`, deal: d }))])}
             {STAGES.filter(s => s.id !== SHORTLIST_STAGE).map(s =>
@@ -576,7 +599,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
                         </button>
                         {row.deal.stage === 6 ? (
                           <button type="button" onClick={() => repeatDeal(row.deal)} disabled={repeatingDealId === row.deal.id}
-                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-brand-600 text-white text-[12px] font-bold hover:bg-brand-700 disabled:opacity-60 transition-colors align-middle">
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-brand-600 text-white text-[11px] font-bold hover:bg-brand-700 disabled:opacity-60 transition-colors align-middle">
                             <Repeat2 size={14} strokeWidth={2.2} className="shrink-0" />{repeatingDealId === row.deal.id ? 'Создаём…' : 'Повторить сделку'}
                           </button>
                         ) : (

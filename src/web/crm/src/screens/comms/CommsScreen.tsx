@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Briefcase, Check, ChevronDown, Download, FileText, History, ImageOff, Loader2, Paperclip, Plus, Search, Send, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Briefcase, Check, ChevronDown, Download, FileText, History, ImageOff, Loader2, MessageCircle, Paperclip, Plus, Search, Send, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SocialIcon } from '../../components/icons';
 import { Empty, ErrorState, SkeletonLines } from '../../components/kit';
@@ -45,11 +45,13 @@ function formatChannelName(channelType?: string | null): string {
 }
 
 const channelToneClasses: Record<string, string> = {
-  telegram: 'border-sky-200 bg-sky-50 text-sky-700',
+  telegram: 'border-gray-200 bg-gray-100 text-gray-400',
   instagram: 'border-violet-200 bg-violet-50 text-violet-700',
-  email: 'border-amber-200 bg-amber-50 text-amber-700',
-  whatsapp: 'border-green-200 bg-green-50 text-green-700',
+  email: 'border-gray-200 bg-gray-100 text-gray-400',
+  whatsapp: 'border-gray-200 bg-gray-100 text-gray-400',
 };
+
+const isChannelAvailable = (channelType?: string | null): boolean => (channelType?.toLowerCase() ?? 'instagram') === 'instagram';
 
 export type CommsMessage = DealMsg & {
   media_url?: string | null;
@@ -256,7 +258,9 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   const targetDeal = ch && requestedDealId ? deals.find(d => d.id === String(requestedDealId) && d.authorId === String(ch.author_id)) : undefined;
   const activeDeals = ch ? deals.filter(d => d.authorId === String(ch.author_id) && d.stage >= 1 && d.stage <= 6) : [];
   const activeBudget = activeDeals.reduce((acc, d) => acc + d.budget, 0);
+  const channelUnavailable = !isChannelAvailable(activeChannelType);
   const instagramUnavailable = activeChannelType === 'instagram' && !hasInstagramAccount;
+  const composerUnavailable = channelUnavailable || instagramUnavailable;
 
   const chatRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -271,7 +275,7 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   }, [draft]);
 
   useEffect(() => {
-    setActiveChannelType(ch?.channel_type && ch.channel_type !== 'internal' ? ch.channel_type : 'instagram');
+    setActiveChannelType('instagram');
   }, [ch?.author_id]);
 
   useEffect(() => {
@@ -343,6 +347,10 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   };
 
   const send = () => {
+    if (channelUnavailable) {
+      toast('info', 'Сейчас доступен только Instagram Direct');
+      return;
+    }
     if (instagramUnavailable) {
       setInstagramPromptOpen(true);
       toast('err', 'Не добавлен ни один Instagram-аккаунт');
@@ -488,10 +496,13 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
                     <span className={'text-[13px] font-bold truncate ' + (isSelected ? 'text-brand-700' : 'text-gray-800')}>{ca.nick}</span>
                     <span className="text-[10.5px] font-bold text-gray-400 shrink-0">{formatMessageTime(c.last_message_time)}</span>
                   </span>
-                  <span className="flex items-center gap-1.5 mt-0.5">
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-gray-500 shrink-0">{formatChannelName(c.channel_type)}</span>
-                    <span className="text-[12px] font-medium text-muted truncate">{c.last_message}</span>
-                  </span>
+                  {c.last_message && <span className="block text-[12px] font-medium text-muted truncate mt-0.5">{c.last_message}</span>}
+                  {c.outreach_status && c.outreach_status !== 'none' && (
+                    <span className={'inline-flex w-fit items-center gap-1 mt-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold ' + (c.outreach_status === 'replied' ? 'bg-emerald-50 text-emerald-700' : 'bg-violet-50 text-violet-700')}>
+                      {c.outreach_status === 'replied' ? <MessageCircle size={11} /> : <Send size={10} />}
+                      {c.outreach_status === 'replied' ? 'Автор ответил' : 'Аутрич отправлен'}
+                    </span>
+                  )}
                 </span>
                 {c.unread_count > 0 && <span className="w-5 h-5 rounded-full bg-brand-500 text-white text-[10.5px] font-extrabold flex items-center justify-center shrink-0">{c.unread_count}</span>}
               </button>
@@ -531,19 +542,29 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
                   const options = Array.from(new Map((available.length ? available : [{ channel_type: 'instagram' }]).map(option => [option.channel_type.toLowerCase(), option])).values());
                   return <div className="absolute top-full left-0 mt-1 z-30 min-w-[210px] bg-white rounded-xl shadow-lg border border-line py-1">
                     <div className="text-[10px] uppercase font-bold text-gray-400 px-3 py-1">Способ связи</div>
-                    {options.map(option => <button key={option.channel_type} type="button" className="w-full flex items-center justify-between px-3 py-2 text-[12.5px] font-semibold text-left transition-colors hover:bg-slate-50"
-                      onClick={() => {
-                        setActiveChannelType(option.channel_type);
-                        setChannelMenuOpen(false);
-                      }}>
-                      <span>{formatChannelName(option.channel_type)}</span>
-                      <span className="flex items-center gap-2">
-                        {option.channel_type.toLowerCase() === activeChannelType.toLowerCase() && <Check size={14} className="text-brand-600" />}
-                      </span>
-                    </button>)}
+                    {options.map(option => {
+                      const availableChannel = isChannelAvailable(option.channel_type);
+                      return <button key={option.channel_type} type="button" disabled={!availableChannel}
+                        title={availableChannel ? undefined : 'Временно недоступно'}
+                        className={'w-full flex items-center justify-between px-3 py-2 text-[12.5px] font-semibold text-left transition-colors ' + (availableChannel ? 'hover:bg-slate-50' : 'bg-gray-50 text-gray-400 cursor-not-allowed')}
+                        onClick={() => {
+                          setActiveChannelType(option.channel_type);
+                          setChannelMenuOpen(false);
+                        }}>
+                        <span>{formatChannelName(option.channel_type)}{!availableChannel && ' · скоро'}</span>
+                        <span className="flex items-center gap-2">
+                          {option.channel_type.toLowerCase() === activeChannelType.toLowerCase() && <Check size={14} className={availableChannel ? 'text-brand-600' : 'text-gray-400'} />}
+                        </span>
+                      </button>;
+                    })}
                   </div>;
                 })()}
               </div>}
+              {ch?.outreach_status === 'replied' ? (
+                <Badge tone="green" dot>Автор ответил</Badge>
+              ) : ch?.outreach_status === 'sent' ? (
+                <Badge tone="violet" dot>Аутрич отправлен</Badge>
+              ) : null}
               {targetDeal ? (
                 <Badge tone={STAGE_TONES[targetDeal.stage] ?? 'gray'} dot>{getStage(targetDeal.stage).name}</Badge>
               ) : ch?.is_archived ? (
@@ -615,6 +636,11 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
             );
           })}
         </div>
+        {channelUnavailable && (
+          <div className="px-4 py-2.5 border-t border-gray-200 bg-gray-50 text-[12.5px] font-semibold text-gray-500">
+            {formatChannelName(activeChannelType)} временно недоступен. Выберите Instagram Direct — история переписки сохранится.
+          </div>
+        )}
         {instagramUnavailable && (
           <div className="px-4 py-2.5 border-t border-amber-200 bg-amber-50 text-[12.5px] font-semibold text-amber-800">
             Не добавлен ни один Instagram-аккаунт. История сообщений доступна только для просмотра.
@@ -636,16 +662,16 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
               <button onClick={() => setAttachedFile(null)} className="text-brand-400 hover:text-brand-700 shrink-0"><X size={13} /></button>
             </div>
           )}
-          <button disabled={isUploading || instagramUnavailable} aria-label="Прикрепить файл" className={'w-9 h-9.5 rounded-lg flex items-center justify-center shrink-0 ' + (isUploading ? 'text-brand-500 cursor-default' : 'text-gray-400 hover:bg-gray-100 hover:text-brand-600')} onClick={() => fileInputRef.current?.click()}>
+          <button disabled={isUploading || composerUnavailable} aria-label="Прикрепить файл" className={'w-9 h-9.5 rounded-lg flex items-center justify-center shrink-0 ' + (isUploading ? 'text-brand-500 cursor-default' : 'text-gray-400 hover:bg-gray-100 hover:text-brand-600')} onClick={() => fileInputRef.current?.click()}>
             {isUploading ? <Loader2 size={17} className="animate-spin" /> : <Paperclip size={17} />}
           </button>
           <textarea ref={composerRef} rows={1} value={draft}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-            disabled={instagramUnavailable}
-            placeholder={instagramUnavailable ? 'Не добавлен ни один Instagram-аккаунт' : 'Сообщение для ' + (a?.nick ?? '') + '…'}
+            disabled={composerUnavailable}
+            placeholder={channelUnavailable ? 'Доступен только Instagram Direct' : instagramUnavailable ? 'Не добавлен ни один Instagram-аккаунт' : 'Сообщение для ' + (a?.nick ?? '') + '…'}
             className="flex-1 resize-none scroll-thin rounded-xl border border-line px-3.5 py-2.5 text-[13px] leading-snug outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100 transition-shadow disabled:opacity-60" />
-          <Btn onClick={send} disabled={(!draft.trim() && !attachedFile) || isUploading || instagramUnavailable} className="!rounded-xl !w-9.5 !h-9.5 !p-0 shrink-0"><Send size={15} /></Btn>
+          <Btn onClick={send} disabled={(!draft.trim() && !attachedFile) || isUploading || composerUnavailable} className="!rounded-xl !w-9.5 !h-9.5 !p-0 shrink-0"><Send size={15} /></Btn>
         </div>
       </div>
       {newChatOpen && <NewChatModal channels={channels} onClose={() => setNewChatOpen(false)} onStart={handleStartChat} />}
@@ -757,9 +783,12 @@ function NewChatModal({ channels, onClose, onStart }: {
               <div className="flex flex-wrap justify-end gap-1">
                 {contacts.map(contact => {
                   const exists = channels.some(channel => String(channel.author_id) === id && channel.channel_type === contact.channel_type);
-                  return <button key={contact.channel_type} type="button" onClick={() => onStart(id, contact.channel_type)}
-                    className="rounded-lg border border-line px-2 py-1 text-[10px] font-semibold text-gray-600 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700">
-                    {exists ? 'Открыть' : 'В'} {getChannelBadge(contact.channel_type).label.replace('Канал: ', '')}
+                  const availableChannel = isChannelAvailable(contact.channel_type);
+                  return <button key={contact.channel_type} type="button" disabled={!availableChannel}
+                    title={availableChannel ? undefined : 'Временно недоступно'}
+                    onClick={() => onStart(id, contact.channel_type)}
+                    className={'rounded-lg border px-2 py-1 text-[10px] font-semibold ' + (availableChannel ? 'border-line text-gray-600 hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700' : 'border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed')}>
+                    {availableChannel ? (exists ? 'Открыть' : 'В') : ''} {getChannelBadge(contact.channel_type).label.replace('Канал: ', '')}{!availableChannel && ' · скоро'}
                   </button>;
                 })}
                 {contacts.length === 0 && <Badge tone="gray">Нет контактов</Badge>}

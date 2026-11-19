@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CommsScreen from './CommsScreen';
 import { api, type CommunicationAccountAvailability, type CommunicationChannelItem, type DealMessageItem } from '../../services/api';
@@ -11,6 +11,8 @@ vi.mock('../../services/api', async () => {
       getCommunicationAccountAvailability: vi.fn(),
       getCommunications: vi.fn(),
       getCreatorMessages: vi.fn(),
+      getCreators: vi.fn(),
+      initCommunication: vi.fn(),
     },
   };
 });
@@ -93,6 +95,26 @@ describe('CommsScreen Instagram availability', () => {
   });
 });
 
+describe('CommsScreen outreach status', () => {
+  it('clearly distinguishes sent outreach from an author reply', async () => {
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCommunications.mockResolvedValue([channel({ outreach_status: 'sent' })]);
+    renderScreen();
+
+    expect(await screen.findAllByText('Аутрич отправлен')).toHaveLength(2);
+    expect(screen.queryByText('Автор ответил')).not.toBeInTheDocument();
+  });
+
+  it('shows the reply status instead of sent outreach', async () => {
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCommunications.mockResolvedValue([channel({ outreach_status: 'replied' })]);
+    renderScreen();
+
+    expect(await screen.findAllByText('Автор ответил')).toHaveLength(2);
+    expect(screen.queryByText('Аутрич отправлен')).not.toBeInTheDocument();
+  });
+});
+
 describe('CommsScreen incoming messages', () => {
   it('shows a new author reply in the list and open chat without reloading', async () => {
     vi.useFakeTimers();
@@ -119,5 +141,61 @@ describe('CommsScreen incoming messages', () => {
     });
 
     expect(screen.getAllByText('Ответ автора')).toHaveLength(2);
+  });
+});
+
+
+describe('CommsScreen channel availability', () => {
+  it('disables every channel except Instagram Direct in the channel selector', async () => {
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCommunications.mockResolvedValue([channel({
+      available_channels: [
+        { channel_type: 'instagram', channel_target: 'author' },
+        { channel_type: 'telegram', channel_target: 'author_tg' },
+        { channel_type: 'whatsapp', channel_target: '+79990000000' },
+        { channel_type: 'email', channel_target: 'author@example.com' },
+      ],
+    })]);
+    renderScreen();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Instagram Direct' }));
+
+    expect(screen.getAllByRole('button', { name: 'Instagram Direct' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Telegram · скоро' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'WhatsApp · скоро' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'E-mail · скоро' })).toBeDisabled();
+  });
+
+  it('selects Instagram Direct by default for a legacy Telegram chat', async () => {
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCommunications.mockResolvedValue([channel({ channel_type: 'telegram' })]);
+    renderScreen();
+
+    expect(await screen.findByRole('button', { name: 'Instagram Direct' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Telegram')).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Сообщение для @author…')).toBeEnabled();
+    expect(screen.queryByPlaceholderText('Доступен только Instagram Direct')).not.toBeInTheDocument();
+    expect(mockedApi.getCreatorMessages).toHaveBeenCalledWith('31', 'instagram');
+  });
+
+  it('shows every channel except Instagram as unavailable when starting a chat', async () => {
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCreators.mockResolvedValue([{
+      id: '31',
+      accountid: '31',
+      name: 'Автор',
+      instagram: 'author',
+      telegram_personal: 'author_tg',
+      phone: '+79990000000',
+      email: 'author@example.com',
+    }]);
+    renderScreen();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Новый чат' }));
+    expect(await screen.findByRole('button', { name: 'В Instagram' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Telegram · скоро' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'WhatsApp · скоро' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'E-mail · скоро' })).toBeDisabled();
+    expect(mockedApi.initCommunication).not.toHaveBeenCalled();
   });
 });

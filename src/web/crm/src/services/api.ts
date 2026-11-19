@@ -216,6 +216,7 @@ export interface CommunicationChannelItem {
   primary_thread_id?: number | null;
   channel_identity_id?: number | null;
   can_send?: boolean;
+  outreach_status?: 'none' | 'sent' | 'replied';
 }
 
 export interface CommunicationAccountAvailability {

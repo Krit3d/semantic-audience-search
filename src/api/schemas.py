@@ -819,6 +819,7 @@ class CommunicationChannelItem(BaseModel):
     primary_thread_id: int | None = None
     channel_identity_id: int | None = None
     can_send: bool = False
+    outreach_status: str = "none"
 
 
 class CommunicationAccountAvailability(BaseModel):

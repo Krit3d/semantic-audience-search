@@ -319,8 +319,14 @@ async def list_communications(
         )
         last_result = await session.execute(last_stmt)
         last_map: dict[int, CreatorMessage] = {}
+        outgoing_accounts: set[int] = set()
+        incoming_accounts: set[int] = set()
         for msg in last_result.scalars().all():
             last_map.setdefault(msg.account_id, msg)
+            if msg.sender_type == "creator":
+                incoming_accounts.add(msg.account_id)
+            elif msg.sender_type == "user":
+                outgoing_accounts.add(msg.account_id)
 
         shortlist_stmt = (
             select(UserShortlist)
@@ -396,6 +402,11 @@ async def list_communications(
                     primary_thread_id=best_deal.primary_thread_id if best_deal else None,
                     channel_identity_id=current_channel.id if current_channel is not None else None,
                     can_send=channel_type != "instagram" or can_send_instagram,
+                    outreach_status=(
+                        "replied" if account_id in incoming_accounts
+                        else "sent" if account_id in outgoing_accounts
+                        else "none"
+                    ),
                 )
             )
     channels.sort(key=lambda channel: channel.last_message_time, reverse=True)

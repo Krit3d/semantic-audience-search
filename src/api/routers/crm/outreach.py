@@ -48,7 +48,7 @@ async def run_auto_outreach(
     service: AutoOutreachService = Depends(get_auto_outreach_service),
 ) -> AutoOutreachRunResponse:
     try:
-        return await service.run(current_user.id, payload.brand_id)
+        return await service.run(current_user.id, payload.brand_id, payload.deal_ids)
     except AutoOutreachServiceError as error:
         raise_service_error(error)
     finally:

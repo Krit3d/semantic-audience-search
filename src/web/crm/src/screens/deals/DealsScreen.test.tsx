@@ -91,6 +91,7 @@ const preview: AutoOutreachPreview = {
   eligible_count: 1,
   already_contacted_count: 0,
   unsupported_count: 0,
+  authors: [{ deal_id: 21, account_id: 31, author_name: 'Автор', author_handle: '@author', already_contacted: false, eligible: true, unavailable_reason: null }],
   accounts: [{ id: 7, login: 'sender', brand_id: 5 }],
 };
 
@@ -170,9 +171,32 @@ describe('DealsScreen automatic outreach', () => {
     await user.click(screen.getByRole('button', { name: 'Подтвердить и отправить' }));
 
     expect(mockedApi.previewAutoOutreach).toHaveBeenCalledWith(5);
-    expect(mockedApi.runAutoOutreach).toHaveBeenCalledWith(5);
+    expect(mockedApi.runAutoOutreach).toHaveBeenCalledWith(5, [21]);
     expect(await screen.findByText('Обработка завершена')).toBeInTheDocument();
     expect(onFinished).toHaveBeenCalled();
+  });
+
+  it('selects all eligible authors, clears selection and disables contacted authors', async () => {
+    const user = userEvent.setup();
+    mockedApi.previewAutoOutreach.mockResolvedValue({
+      ...preview,
+      authors: [
+        preview.authors[0],
+        { deal_id: 22, account_id: 32, author_name: 'Уже contacted', author_handle: '@contacted', already_contacted: true, eligible: false, unavailable_reason: 'Аутрич уже отправлен' },
+      ],
+    });
+    renderScreen();
+
+    await user.click(await screen.findByRole('button', { name: 'Автоаутрич' }));
+    await user.click(screen.getByRole('button', { name: /Luma/ }));
+    expect(await screen.findByRole('checkbox', { name: /Автор/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Уже contacted/ })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Снять все' }));
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Выбрать всех' }));
+    expect(screen.getByRole('checkbox', { name: /Автор/ })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
   });
 });
 

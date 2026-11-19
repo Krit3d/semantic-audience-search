@@ -704,6 +704,16 @@ class AutoOutreachAccountItem(BaseModel):
     brand_id: int | None = None
 
 
+class AutoOutreachAuthorItem(BaseModel):
+    deal_id: int
+    account_id: int
+    author_name: str
+    author_handle: str
+    already_contacted: bool = False
+    eligible: bool = True
+    unavailable_reason: str | None = None
+
+
 class AutoOutreachPreviewResponse(BaseModel):
     brand_id: int
     brand_name: str
@@ -711,11 +721,13 @@ class AutoOutreachPreviewResponse(BaseModel):
     eligible_count: int
     already_contacted_count: int
     unsupported_count: int
+    authors: list[AutoOutreachAuthorItem] = Field(default_factory=list)
     accounts: list[AutoOutreachAccountItem] = Field(default_factory=list)
 
 
 class AutoOutreachRequest(BaseModel):
     brand_id: int = Field(strict=True, gt=0)
+    deal_ids: list[int] = Field(default_factory=list, max_length=500)
     confirmed: bool
 
     @field_validator("confirmed")

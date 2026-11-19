@@ -10,6 +10,7 @@ from src.api.dependencies import get_current_user
 from src.api.routers.crm.outreach import get_auto_outreach_service, router
 from src.api.schemas import (
     AutoOutreachAccountItem,
+    AutoOutreachAuthorItem,
     AutoOutreachPreviewResponse,
     AutoOutreachResultItem,
     AutoOutreachRunResponse,
@@ -31,13 +32,7 @@ def candidate(deal_id: int = 21) -> OutreachCandidate:
     return OutreachCandidate(
         deal_id=deal_id,
         account_id=31,
-        deal_title="Интеграция",
-        deal_type="Reels",
         author_username="author",
-        author_title="Анна о стиле",
-        author_description="Разбираю гардероб и показываю повседневные образы",
-        author_category="Fashion",
-        author_explanation="Эксперт по личному стилю",
     )
 
 
@@ -76,10 +71,10 @@ def sender(sender_id: int = 7) -> SenderAccount:
 
 
 @pytest.mark.asyncio
-async def test_deepseek_generator_uses_brand_and_author_context() -> None:
+async def test_deepseek_generator_uses_only_brand_context() -> None:
     completions = AsyncMock()
     completions.create.return_value = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="Здравствуйте! Персональное предложение для вашего блога."))]
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Здравствуйте! Представляю бренд Luma. Будем рады обсудить сотрудничество."))]
     )
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     settings = Settings.model_construct(
@@ -89,18 +84,86 @@ async def test_deepseek_generator_uses_brand_and_author_context() -> None:
     )
     generator = OutreachMessageGenerator(settings, client=client)
 
-    text = await generator.generate(brand(), candidate())
+    text = await generator.generate(brand())
 
     assert text.startswith("Здравствуйте!")
     kwargs = completions.create.await_args.kwargs
     assert kwargs["model"] == "deepseek-v4-flash"
-    assert kwargs["temperature"] == 0.9
+    assert kwargs["temperature"] == 1.0
     prompt = kwargs["messages"][1]["content"]
     assert "Luma" in prompt
-    assert "Крем Luma" in prompt
-    assert "@author" in prompt
-    assert "повседневные образы" in prompt
-    assert "медицинские обещания" in prompt
+    for unused_value in (
+        "Крем Luma",
+        "Уходовая косметика",
+        "Минималистичный состав",
+        "медицинские обещания",
+        "@author",
+        "Анна о стиле",
+        "повседневные образы",
+        "Fashion",
+        "Эксперт по личному стилю",
+        "Reels",
+        "Интеграция",
+    ):
+        assert unused_value not in prompt
+
+
+@pytest.mark.asyncio
+async def test_generator_retries_message_that_was_used_in_an_earlier_run() -> None:
+    previous = "Здравствуйте! Представляю Luma. Обсудим возможное сотрудничество?"
+    unique = "Добрый день! Команда Luma хотела бы обсудить сотрудничество. Вам это интересно?"
+    generator = SimpleNamespace(generate=AsyncMock(side_effect=[previous, previous, unique]))
+    service = AutoOutreachService(AsyncMock(), Settings.model_construct(), generator=generator)
+    snapshot = OutreachSnapshot(
+        brand=brand(),
+        candidates=[candidate()],
+        senders=[sender()],
+        total_deals=1,
+        already_contacted_count=0,
+        unsupported_count=0,
+        previous_messages=frozenset({previous}),
+    )
+    service._snapshot = AsyncMock(return_value=snapshot)
+    service._queue_candidate = AsyncMock(return_value=AutoOutreachResultItem(
+        deal_id=21,
+        account_id=31,
+        author_handle="@author",
+        status="queued",
+    ))
+
+    result = await service.run(11, 5)
+
+    assert result.queued_count == 1
+    assert generator.generate.await_count == 3
+    assert all(call.args == (snapshot.brand,) for call in generator.generate.await_args_list)
+    assert service._queue_candidate.await_args.args[2] == unique
+
+
+@pytest.mark.asyncio
+async def test_generator_does_not_queue_duplicate_messages_within_one_run() -> None:
+    first = "Здравствуйте! Представляю Luma. Обсудим возможное сотрудничество?"
+    second = "Добрый день! Команда Luma хотела бы обсудить сотрудничество. Вам это интересно?"
+    generator = SimpleNamespace(generate=AsyncMock(side_effect=[first, first, second]))
+    service = AutoOutreachService(AsyncMock(), Settings.model_construct(), generator=generator)
+    service._snapshot = AsyncMock(return_value=OutreachSnapshot(
+        brand=brand(),
+        candidates=[candidate(21), candidate(22)],
+        senders=[sender()],
+        total_deals=2,
+        already_contacted_count=0,
+        unsupported_count=0,
+    ))
+    service._queue_candidate = AsyncMock(side_effect=[
+        AutoOutreachResultItem(deal_id=21, account_id=31, author_handle="@author", status="queued"),
+        AutoOutreachResultItem(deal_id=22, account_id=31, author_handle="@author", status="queued"),
+    ])
+
+    result = await service.run(11, 5)
+
+    assert result.queued_count == 2
+    assert generator.generate.await_count == 3
+    queued_texts = [call.args[2] for call in service._queue_candidate.await_args_list]
+    assert queued_texts == [first, second]
 
 
 @pytest.mark.asyncio
@@ -147,7 +210,7 @@ async def test_outreach_requires_working_sender_before_generation() -> None:
 
 class FakeOutreachService:
     def __init__(self) -> None:
-        self.run_calls: list[tuple[int, int]] = []
+        self.run_calls: list[tuple[int, int, list[int]]] = []
         self.closed = False
 
     async def preview(self, user_id: int, brand_id: int) -> AutoOutreachPreviewResponse:
@@ -158,11 +221,12 @@ class FakeOutreachService:
             eligible_count=1,
             already_contacted_count=0,
             unsupported_count=0,
+            authors=[AutoOutreachAuthorItem(deal_id=21, account_id=31, author_name="Автор", author_handle="@author")],
             accounts=[AutoOutreachAccountItem(id=7, login="sender")],
         )
 
-    async def run(self, user_id: int, brand_id: int) -> AutoOutreachRunResponse:
-        self.run_calls.append((user_id, brand_id))
+    async def run(self, user_id: int, brand_id: int, deal_ids: list[int]) -> AutoOutreachRunResponse:
+        self.run_calls.append((user_id, brand_id, deal_ids))
         return AutoOutreachRunResponse(
             queued_count=1,
             skipped_count=0,
@@ -198,13 +262,13 @@ async def test_outreach_routes_preview_and_confirmed_run() -> None:
     transport = httpx.ASGITransport(app=make_app(service))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         preview = await client.get("/api/v1/crm/outreach/preview?brand_id=5")
-        run = await client.post("/api/v1/crm/outreach", json={"brand_id": 5, "confirmed": True})
+        run = await client.post("/api/v1/crm/outreach", json={"brand_id": 5, "deal_ids": [21], "confirmed": True})
 
     assert preview.status_code == 200
     assert preview.json()["accounts"][0]["login"] == "sender"
     assert run.status_code == 200
     assert run.json()["queued_count"] == 1
-    assert service.run_calls == [(11, 5)]
+    assert service.run_calls == [(11, 5, [21])]
     assert service.closed is True
 
 

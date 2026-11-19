@@ -230,6 +230,16 @@ export interface AutoOutreachAccountItem {
   brand_id: number | null;
 }
 
+export interface AutoOutreachAuthorItem {
+  deal_id: number;
+  account_id: number;
+  author_name: string;
+  author_handle: string;
+  already_contacted: boolean;
+  eligible: boolean;
+  unavailable_reason: string | null;
+}
+
 export interface AutoOutreachPreview {
   brand_id: number;
   brand_name: string;
@@ -237,6 +247,7 @@ export interface AutoOutreachPreview {
   eligible_count: number;
   already_contacted_count: number;
   unsupported_count: number;
+  authors: AutoOutreachAuthorItem[];
   accounts: AutoOutreachAccountItem[];
 }
 
@@ -861,10 +872,10 @@ export const api = {
     return request<AutoOutreachPreview>(`/outreach/preview?brand_id=${encodeURIComponent(brandId)}`);
   },
 
-  async runAutoOutreach(brandId: number): Promise<AutoOutreachRunResult> {
+  async runAutoOutreach(brandId: number, dealIds: number[]): Promise<AutoOutreachRunResult> {
     return request<AutoOutreachRunResult>('/outreach', {
       method: 'POST',
-      body: JSON.stringify({ brand_id: brandId, confirmed: true }),
+      body: JSON.stringify({ brand_id: brandId, deal_ids: dealIds, confirmed: true }),
     });
   },
 

@@ -21,6 +21,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
   const [brandId, setBrandId] = useState<number | null>(null);
   const [preview, setPreview] = useState<AutoOutreachPreview | null>(null);
   const [result, setResult] = useState<AutoOutreachRunResult | null>(null);
+  const [selectedDealIds, setSelectedDealIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -33,10 +34,13 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
     if (loading || submitting) return;
     setBrandId(id);
     setPreview(null);
+    setSelectedDealIds(new Set());
     setError('');
     setLoading(true);
     try {
-      setPreview(await api.previewAutoOutreach(id));
+      const response = await api.previewAutoOutreach(id);
+      setPreview(response);
+      setSelectedDealIds(new Set(response.authors.filter(author => author.eligible).map(author => author.deal_id)));
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : 'Не удалось подготовить предпросмотр рассылки');
     } finally {
@@ -45,11 +49,11 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
   };
 
   const submit = async () => {
-    if (!brandId || !preview || submitting || !preview.eligible_count || !preview.accounts.length) return;
+    if (!brandId || !preview || submitting || !selectedDealIds.size || !preview.accounts.length) return;
     setSubmitting(true);
     setError('');
     try {
-      const response = await api.runAutoOutreach(brandId);
+      const response = await api.runAutoOutreach(brandId, Array.from(selectedDealIds));
       setResult(response);
       setStep('result');
       onFinished();
@@ -111,13 +115,41 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
               <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50/70 p-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[13px] font-bold text-gray-800">Авторы на этапе «Первичный контакт»</span>
-                  <span className="text-[18px] font-extrabold text-indigo-600 tabular-nums">{preview.eligible_count}</span>
+                  <span className="text-[13px] font-extrabold text-indigo-600 tabular-nums">Выбрано: {selectedDealIds.size}</span>
                 </div>
-                <div className="text-[11.5px] font-medium text-gray-500 mt-1">
-                  Новых сообщений: {preview.eligible_count}
-                  {preview.already_contacted_count > 0 && ` · уже с исходящими: ${preview.already_contacted_count}`}
-                  {preview.unsupported_count > 0 && ` · без доступного Instagram: ${preview.unsupported_count}`}
+                <div className="flex items-center gap-2 mt-2 mb-2">
+                  <button type="button" onClick={() => setSelectedDealIds(new Set(preview.authors.filter(author => author.eligible).map(author => author.deal_id)))}
+                    className="text-[11.5px] font-bold text-indigo-600 hover:text-indigo-800">Выбрать всех</button>
+                  <span className="text-gray-300">·</span>
+                  <button type="button" onClick={() => setSelectedDealIds(new Set())}
+                    className="text-[11.5px] font-bold text-gray-500 hover:text-gray-800">Снять все</button>
                 </div>
+                {preview.authors.length > 0 ? (
+                  <div className="max-h-[240px] overflow-y-auto rounded-lg border border-gray-200 bg-white divide-y divide-gray-100">
+                    {preview.authors.map(author => {
+                      const checked = selectedDealIds.has(author.deal_id);
+                      return (
+                        <label key={author.deal_id} className={`flex items-center gap-3 px-3 py-2.5 ${author.eligible ? 'cursor-pointer hover:bg-indigo-50/40' : 'bg-gray-100 text-gray-400 cursor-not-allowed'}`}>
+                          <input type="checkbox" checked={checked} disabled={!author.eligible}
+                            onChange={() => setSelectedDealIds(previous => {
+                              const next = new Set(previous);
+                              if (next.has(author.deal_id)) next.delete(author.deal_id);
+                              else next.add(author.deal_id);
+                              return next;
+                            })}
+                            className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-200 disabled:opacity-50" />
+                          <span className="min-w-0 flex-1">
+                            <span className={`block text-[12.5px] font-bold truncate ${author.eligible ? 'text-gray-800' : 'text-gray-400'}`}>{author.author_name}</span>
+                            <span className="block text-[11px] font-medium truncate">{author.author_handle}</span>
+                          </span>
+                          {!author.eligible && <span className="text-[10.5px] font-semibold text-right">{author.unavailable_reason}</span>}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-5 text-center text-[12.5px] font-medium text-gray-500">На этом этапе пока нет авторов.</div>
+                )}
                 <div className="text-[11.5px] font-bold text-gray-500 uppercase tracking-wide mt-4 mb-2">
                   Аккаунты в порядке ротации
                 </div>
@@ -132,7 +164,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
                 ) : (
                   <div className="text-[12.5px] font-semibold text-red-600">Нет рабочих Instagram-аккаунтов в ротации.</div>
                 )}
-                {accounts.length === 1 && preview.eligible_count > 1 && (
+                {accounts.length === 1 && selectedDealIds.size > 1 && (
                   <p className="text-[11.5px] font-medium text-amber-700 mt-2">В пуле один аккаунт: все новые авторы получат сообщения с него.</p>
                 )}
               </div>
@@ -147,7 +179,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
               <div>
                 <h4 className="text-[14px] font-bold text-amber-900">Вы уверены, что хотите разослать приветственные сообщения?</h4>
                 <p className="text-[12.5px] font-medium leading-relaxed text-amber-800 mt-1">
-                  Для {preview.eligible_count} авторов будут созданы уникальные сообщения от бренда «{preview.brand_name}» и поставлены в очередь отправки. После запуска остановить эту операцию из интерфейса нельзя.
+                  Для {selectedDealIds.size} авторов будут созданы уникальные сообщения от бренда «{preview.brand_name}» и поставлены в очередь отправки. После запуска остановить эту операцию из интерфейса нельзя.
                 </p>
               </div>
             </div>
@@ -158,7 +190,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
               </div>
               <div className="rounded-xl bg-gray-50 px-3.5 py-3">
                 <dt className="text-[11px] font-bold text-gray-400 uppercase">Получатели</dt>
-                <dd className="text-[13.5px] font-bold text-gray-900 mt-1">{preview.eligible_count}</dd>
+                <dd className="text-[13.5px] font-bold text-gray-900 mt-1">{selectedDealIds.size}</dd>
               </div>
             </dl>
             <div className="mt-4">
@@ -213,7 +245,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
         <div className="flex gap-2">
           <Btn variant="secondary" disabled={submitting} onClick={close}>{step === 'result' ? 'Закрыть' : 'Отмена'}</Btn>
           {step === 'brand' && (
-            <Btn disabled={!preview || loading || !preview.eligible_count || !accounts.length} onClick={() => { setStep('confirm'); setError(''); }}>
+            <Btn disabled={!preview || loading || !selectedDealIds.size || !accounts.length} onClick={() => { setStep('confirm'); setError(''); }}>
               Продолжить
             </Btn>
           )}

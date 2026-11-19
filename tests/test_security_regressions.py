@@ -481,11 +481,22 @@ def test_all_active_non_trial_plans_have_unlimited_author_results(plan_id: int) 
     assert has_unlimited_author_results(user) is True
 
 
-def test_trial_keeps_limited_author_results() -> None:
+@pytest.mark.parametrize("plan_id", [1, None])
+def test_active_trial_has_unlimited_author_results(plan_id: int | None) -> None:
     user = SimpleNamespace(
         is_admin=False,
         subscription_status="trial",
         subscription_expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        plan_id=plan_id,
+    )
+    assert has_unlimited_author_results(user) is True
+
+
+def test_expired_trial_keeps_limited_author_results() -> None:
+    user = SimpleNamespace(
+        is_admin=False,
+        subscription_status="trial",
+        subscription_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
         plan_id=1,
     )
     assert has_unlimited_author_results(user) is False

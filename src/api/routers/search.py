@@ -25,7 +25,7 @@ def has_unlimited_author_results(user: User | None) -> bool:
         return False
     if user.is_admin:
         return True
-    if user.subscription_status == "trial" or user.plan_id is None:
+    if user.subscription_status != "trial" and user.plan_id is None:
         return False
     expires_at = user.subscription_expires_at
     if expires_at is not None and expires_at.tzinfo is None:

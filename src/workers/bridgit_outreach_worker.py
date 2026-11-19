@@ -9,11 +9,18 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from src.api.services.bridgit_inbound import process_inbound_event
 from src.api.services.bridgit_client import BridgitAPIError, BridgitClient
+from src.api.services.bridgit_inbox import (
+    extract_inbox_threads,
+    extract_thread,
+    inbox_thread_cursor,
+    thread_incoming_events,
+)
 from src.api.services.communication_domain import CommunicationServiceError, ensure_active_thread
 from src.config.config import Settings, load_settings
 from src.db.database import Database
-from src.db.models import Account, CreatorMessage, Deal
+from src.db.models import Account, CreatorMessage, Deal, SenderAccount
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +56,17 @@ class BridgitOutreachWorker:
             )
         self._batch_size = batch_size
         self._stop_event = asyncio.Event()
+        self._inbox_hashes: dict[str, str] = {}
+        self._thread_cursors: dict[tuple[str, str], str] = {}
         self._client = BridgitClient(
             api_key=settings.bridgit_api_key or "",
             account_login=settings.bridgit_account_login,
             base_url=settings.bridgit_base_url,
+            timeout=settings.bridgit_http_timeout_s,
+            get_retries=settings.bridgit_get_retries,
+            web_api_key=settings.bridgit_web_api_key,
+            web_cookie=settings.bridgit_web_cookie,
+            web_timeout=settings.bridgit_web_timeout_s,
         )
 
     async def start(self) -> None:
@@ -76,6 +90,10 @@ class BridgitOutreachWorker:
             asyncio.create_task(self._outbox_loop()),
             asyncio.create_task(self._stats_loop()),
         ]
+        if self._settings.bridgit_web_api_key and self._settings.bridgit_web_cookie:
+            tasks.append(asyncio.create_task(self._inbox_loop()))
+        else:
+            logger.warning("Bridgit web Direct is not configured; inbound sync is disabled")
         try:
             await self._stop_event.wait()
         finally:
@@ -261,6 +279,71 @@ class BridgitOutreachWorker:
                         delivery_status="queued" if external_id.startswith(QUEUED_PREFIX) else "failed",
                     )
                 )
+
+    async def _inbox_loop(self) -> None:
+        interval = max(self._poll_interval, 5.0)
+        while not self._stop_event.is_set():
+            try:
+                await self._sync_inbox()
+            except Exception as exc:
+                logger.error("Inbox sync error: %s", exc, exc_info=True)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _sync_inbox(self) -> None:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(SenderAccount.normalized_login)
+                .where(SenderAccount.platform == "instagram")
+                .where(SenderAccount.provider == "bridgit")
+                .where(SenderAccount.status == "ok")
+                .where(SenderAccount.deleted_at.is_(None))
+                .order_by(SenderAccount.id.asc())
+            )
+            logins = list(result.scalars().all())
+        for login in logins:
+            if self._stop_event.is_set():
+                return
+            try:
+                await self._sync_account_inbox(login)
+            except BridgitAPIError as exc:
+                logger.warning("Bridgit inbox API error for account=%s: %s", login, exc)
+            except Exception as exc:
+                logger.error("Inbox account sync error for account=%s: %s", login, exc, exc_info=True)
+
+    async def _sync_account_inbox(self, login: str) -> None:
+        normalized_login = login.strip().lstrip("@").lower()
+        payload = await self._client.get_direct_web_inbox(normalized_login)
+        raw_hash = payload.get("hash")
+        inbox_hash = str(raw_hash) if isinstance(raw_hash, (str, int)) else ""
+        if inbox_hash and self._inbox_hashes.get(normalized_login) == inbox_hash:
+            return
+        threads = extract_inbox_threads(payload)
+        saved_count = 0
+        for inbox_thread in threads:
+            raw_thread_id = inbox_thread.get("thread_id") or inbox_thread.get("id")
+            if not isinstance(raw_thread_id, (str, int)) or isinstance(raw_thread_id, bool):
+                continue
+            thread_id = str(raw_thread_id)
+            cursor = inbox_thread_cursor(inbox_thread)
+            cache_key = (normalized_login, thread_id)
+            if cursor is not None and self._thread_cursors.get(cache_key) == cursor:
+                continue
+            thread_payload = await self._client.get_direct_web_thread(normalized_login, thread_id)
+            thread = extract_thread(thread_payload)
+            if thread is not None:
+                events = thread_incoming_events(thread, normalized_login)
+                for event in events:
+                    await process_inbound_event(self._session_factory, event, self._settings)
+                    saved_count += 1
+            if cursor is not None:
+                self._thread_cursors[cache_key] = cursor
+        if inbox_hash:
+            self._inbox_hashes[normalized_login] = inbox_hash
+        if saved_count:
+            logger.info("Bridgit inbox synced: account=%s new_events=%s", normalized_login, saved_count)
 
     async def _stats_loop(self) -> None:
         interval = max(self._poll_interval * 2, MIN_STATS_INTERVAL_S)

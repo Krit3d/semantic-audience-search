@@ -37,13 +37,21 @@ class BridgitClient:
         timeout: float = 30.0,
         get_retries: int = 3,
         client: httpx.AsyncClient | None = None,
+        web_api_key: str | None = None,
+        web_cookie: str | None = None,
+        web_timeout: float = 90.0,
     ) -> None:
         normalized_base_url = base_url.rstrip("/")
-        if urlparse(normalized_base_url).scheme != "https" and client is None:
+        parsed_base_url = urlparse(normalized_base_url)
+        if parsed_base_url.scheme != "https" and client is None:
             raise ValueError("Bridgit base URL must use HTTPS")
         self._api_key = api_key
         self._account_login = self._clean_login(account_login) if account_login else None
         self._base_url = normalized_base_url
+        self._web_origin = f"{parsed_base_url.scheme}://{parsed_base_url.netloc}"
+        self._web_api_key = web_api_key
+        self._web_cookie = web_cookie
+        self._web_timeout = web_timeout
         self._get_retries = max(0, min(get_retries, 3))
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
@@ -100,15 +108,29 @@ class BridgitClient:
         *,
         payload: dict[str, Any] | None = None,
         query: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         is_get = method == "GET"
         attempts = self._get_retries + 1 if is_get else 1
+        request_timeout = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
         for attempt in range(attempts):
             try:
                 if is_get:
-                    response = await self._client.get(path, params=payload)
+                    response = await self._client.get(
+                        path,
+                        params=payload,
+                        headers=headers,
+                        timeout=request_timeout,
+                    )
                 else:
-                    response = await self._client.post(path, data=payload, params=query)
+                    response = await self._client.post(
+                        path,
+                        data=payload,
+                        params=query,
+                        headers=headers,
+                        timeout=request_timeout,
+                    )
             except httpx.TimeoutException:
                 if attempt + 1 < attempts:
                     await self._backoff(attempt)
@@ -315,3 +337,36 @@ class BridgitClient:
             "/direct/waiting",
             payload={"api_key": self._api_key, "login": target_login},
         ))
+
+    def _web_headers(self) -> dict[str, str]:
+        if not self._web_api_key or not self._web_cookie:
+            raise BridgitAPIError("Bridgit web Direct is not configured", status_code=503)
+        return {"Cookie": self._web_cookie}
+
+    async def get_direct_web_inbox(self, login: str) -> dict[str, Any]:
+        target_login = self._clean_login(login)
+        headers = self._web_headers()
+        data = await self._request(
+            "POST",
+            f"{self._web_origin}/api/direct/v3/web",
+            payload={"api_key": self._web_api_key, "login": target_login},
+            headers=headers,
+            timeout=self._web_timeout,
+        )
+        return self._ensure_success(data)
+
+    async def get_direct_web_thread(self, login: str, thread_id: str) -> dict[str, Any]:
+        target_login = self._clean_login(login)
+        headers = self._web_headers()
+        data = await self._request(
+            "GET",
+            f"{self._web_origin}/api/direct/v3/thread",
+            payload={
+                "api_key": self._web_api_key,
+                "login": target_login,
+                "thread": thread_id,
+            },
+            headers=headers,
+            timeout=self._web_timeout,
+        )
+        return self._ensure_success(data)

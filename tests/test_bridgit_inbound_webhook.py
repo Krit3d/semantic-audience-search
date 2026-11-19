@@ -119,6 +119,7 @@ async def test_inbound_message_uses_recipient_sender_and_existing_thread() -> No
                 "username": "@Author",
                 "account_login": "@Sender",
                 "text": "  Готова обсудить сотрудничество  ",
+                "timestamp": "1795000001000000",
             },
         },
         SimpleNamespace(),
@@ -130,6 +131,7 @@ async def test_inbound_message_uses_recipient_sender_and_existing_thread() -> No
     assert message.sender_type == "creator"
     assert message.text == "Готова обсудить сотрудничество"
     assert message.external_message_id == "ig-100"
+    assert message.created_at == datetime.fromtimestamp(1795000001, tz=timezone.utc)
     assert message.thread_id == 51
     assert message.sender_account_id == 7
     assert message.sender_instagram_account_id == 5

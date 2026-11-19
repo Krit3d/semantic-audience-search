@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
@@ -51,6 +51,7 @@ from src.db.models import (
     DealTask,
     EridRecord,
     SenderAccount,
+    Thread,
     User,
     UserShortlist,
 )
@@ -590,6 +591,11 @@ async def delete_deal(
         if deal is None:
             raise HTTPException(status_code=404, detail="Сделка не найдена")
         account_id = deal.account_id
+        deal.primary_thread_id = None
+        await session.flush()
+        await session.execute(update(Thread).where(Thread.deal_id == deal_id).values(deal_id=None))
+        await session.execute(delete(DealActivity).where(DealActivity.deal_id == deal_id))
+        await session.execute(delete(DealTask).where(DealTask.deal_id == deal_id))
         await session.delete(deal)
         await session.flush()
         remaining_deals = await session.scalar(

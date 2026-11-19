@@ -5,12 +5,12 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from src.api.main import app
 from src.config.config import load_settings
 from src.db.database import Database
-from src.db.models import Account, CreatorMessage, Deal, User, UserShortlist
+from src.db.models import Account, CreatorMessage, Deal, DealActivity, DealTask, User, UserShortlist
 from src.utils.security import create_access_token, hash_password
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
@@ -132,6 +132,16 @@ async def test_delete_one_deal_preserves_author_shortlist_other_deal_and_message
     async with api_client as client:
         first = await _create_deal(client, headers, scenario["account_id"], "Удаляемая сделка", "Сохранённое сообщение")
         second = await _create_deal(client, headers, scenario["account_id"], "Остающаяся сделка", "Связанное сообщение")
+        async with db.async_session() as session:
+            session.add(DealTask(user_id=scenario["user_id"], deal_id=first["id"], title="Задача удаляемой сделки"))
+            session.add(DealActivity(
+                event_key=f"delete-deal-{uuid.uuid4().hex}",
+                user_id=scenario["user_id"],
+                deal_id=first["id"],
+                message_id=first["last_message"]["id"],
+                event_type="message",
+            ))
+            await session.commit()
         response = await client.delete(f"/api/v1/crm/deals/{first['id']}", headers=headers)
         assert response.status_code == 200, response.text
         assert response.json() == {"status": "deleted", "deal_id": first["id"]}
@@ -152,6 +162,10 @@ async def test_delete_one_deal_preserves_author_shortlist_other_deal_and_message
         linked = await session.get(CreatorMessage, second["last_message"]["id"])
         assert linked is not None
         assert linked.deal_id == second["id"]
+        activities = await session.scalar(select(func.count(DealActivity.id)).where(DealActivity.deal_id == first["id"]))
+        tasks = await session.scalar(select(func.count(DealTask.id)).where(DealTask.deal_id == first["id"]))
+        assert activities == 0
+        assert tasks == 0
 
 
 @pytest.mark.asyncio

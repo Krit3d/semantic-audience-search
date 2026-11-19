@@ -4,11 +4,13 @@ from types import SimpleNamespace
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 from starlette.datastructures import Headers
 from starlette.requests import Request
 
+from src.api.main import app
 from src.api.routers.crm import creators, media, webhooks
 from src.api.routers.search import authorize_contact_results, has_unlimited_author_results, search_content
 from src.api.schemas import SearchRequest
@@ -20,6 +22,31 @@ from src.utils.url_security import is_allowed_destination
 import hashlib
 import hmac
 import json
+
+
+@pytest.mark.asyncio
+async def test_crm_deal_delete_allows_cors_preflight_and_response():
+    origin = "https://crm.collabrama.ru"
+    app.state.db = SimpleNamespace()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        preflight = await client.options(
+            "/api/v1/crm/deals/168",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "DELETE",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert preflight.status_code == 200, preflight.text
+        assert preflight.headers["access-control-allow-origin"] == origin
+        assert "DELETE" in preflight.headers["access-control-allow-methods"]
+        assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
+        assert "content-type" in preflight.headers["access-control-allow-headers"].lower()
+
+        response = await client.delete("/api/v1/crm/deals/168", headers={"Origin": origin})
+        assert response.status_code == 401
+        assert response.headers["access-control-allow-origin"] == origin
 
 
 def make_request(headers=None, body=b"", client=("192.0.2.10", 1234)):

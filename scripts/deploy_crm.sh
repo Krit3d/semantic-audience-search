@@ -62,7 +62,7 @@ if [ "$DEPLOY_MODE" = "build-only" ]; then
     exit 0
 fi
 
-docker compose -p telethon-crm -f "$COMPOSE_FILE" up -d
+docker compose -p telethon-crm -f "$COMPOSE_FILE" up -d --build
 
 SERVICES=("twenty-db" "twenty-redis" "twenty-server" "twenty-worker" "crm-frontend")
 MAX_WAIT=120

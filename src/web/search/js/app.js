@@ -352,7 +352,6 @@ function buildFilterBar() {
       <div class="filter-row filter-row-bottom">
         <div class="search-controls">
           <button class="btn-secondary-ai" data-action="reset-audience">↺ Сбросить к бренду</button>
-          <button class="btn-primary" data-action="run-search">🔍 Найти авторов</button>
         </div>
       </div>
     </div>`;
@@ -364,6 +363,8 @@ function buildSearchTab() {
   const brandValue = store.brandDescription || store.searchQuery;
   const audienceValue = store.targetAudienceDescription || store.searchQuery;
   const analyzeLabel = store.isAnalyzingBrand ? "Анализ ЦА..." : "Определить ЦА";
+  const showInlineSearchHistory = isStepOne && store.searchHistory.length > 0;
+  const isHistoryPanelOpen = showInlineSearchHistory || (!isStepOne && isSearchHistoryOpen);
 
   const cardInner = isStepOne
     ? `
@@ -394,28 +395,34 @@ function buildSearchTab() {
       </div>
       ${buildFilterBar()}`;
 
-  const analyzeAction = isStepOne
+  const historyAction = isStepOne ? "" : `
+    <button type="button" class="btn-search-history${isSearchHistoryOpen ? " active" : ""}" data-action="toggle-search-history" aria-expanded="${isSearchHistoryOpen ? "true" : "false"}" aria-controls="search-history-panel"${store.searchHistory.length === 0 ? " disabled" : ""}>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l3 2"></path></svg>
+      <span>История поиска</span>
+      ${store.searchHistory.length > 0 ? `<span class="btn-search-history-count">${store.searchHistory.length}</span>` : ""}
+    </button>`;
+  const primaryAction = isStepOne
     ? `<button class="btn-cta" data-action="analyze-brand"${store.isAnalyzingBrand ? " disabled" : ""}>
       <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"></path></svg>
       <span>${analyzeLabel}</span>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
     </button>`
-    : "";
+    : `<button class="btn-cta" data-action="run-search">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+      <span>Найти авторов</span>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
+    </button>`;
 
   container.innerHTML = `
     <div class="search-card">
       ${cardInner}
     </div>
     <div class="step-one-actions">
-      <button type="button" class="btn-search-history${isSearchHistoryOpen ? " active" : ""}" data-action="toggle-search-history" aria-expanded="${isSearchHistoryOpen ? "true" : "false"}" aria-controls="search-history-panel"${store.searchHistory.length === 0 ? " disabled" : ""}>
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l3 2"></path></svg>
-        <span>История поиска</span>
-        ${store.searchHistory.length > 0 ? `<span class="btn-search-history-count">${store.searchHistory.length}</span>` : ""}
-      </button>
-      ${analyzeAction}
+      ${historyAction}
+      ${primaryAction}
     </div>
     <div data-progress></div>
-    <div id="search-history-panel" data-metadata${isSearchHistoryOpen ? "" : " hidden"}></div>
+    <div id="search-history-panel" data-metadata${isHistoryPanelOpen ? "" : " hidden"}></div>
     <div class="results" data-results></div>`;
   return container;
 }
@@ -658,7 +665,8 @@ function renderResults() {
       },
     };
     const state = emptyState[store.currentStep] || emptyState[1];
-    resultsEl.innerHTML = `<div class="empty-state">
+    const showInlineSearchHistory = store.currentStep === 1 && store.searchHistory.length > 0;
+    resultsEl.innerHTML = showInlineSearchHistory ? "" : `<div class="empty-state">
       <div class="empty-title">${state.title}</div>
       <div class="empty-text">${state.text}</div>
     </div>`;
@@ -802,15 +810,15 @@ async function runSearch() {
   const main = app.querySelector(".main");
   const audienceInput = main ? main.querySelector("[data-audience-input]") : null;
   const brandInput = main ? main.querySelector("[data-search-input]") : null;
-  const query = audienceInput
-    ? audienceInput.value.trim()
-    : (brandInput ? brandInput.value.trim() : store.searchQuery.trim());
+  const displayQuery = brandInput ? brandInput.value.trim() : (store.brandDescription || store.searchQuery).trim();
+  const query = audienceInput ? audienceInput.value.trim() : displayQuery;
   if (!query) {
     showToast("Введите описание задачи", "error");
     return;
   }
   store.targetAudienceDescription = query;
-  store.searchQuery = query;
+  store.brandDescription = displayQuery;
+  store.searchQuery = displayQuery;
   startProgress();
 
   try {
@@ -823,10 +831,11 @@ async function runSearch() {
       syncInferredFilters();
     }
     store.rememberSearch({
-      query,
+      query: displayQuery,
       results: store.searchResults,
       metadata: store.queryMetadata,
       searchMode: store.searchMode,
+      targetAudienceDescription: store.targetAudienceDescription,
     });
     clearProgress();
     store.currentStep = 3;
@@ -997,6 +1006,7 @@ async function analyzeBrandAction() {
 }
 
 function resetAudience() {
+  isSearchHistoryOpen = false;
   store.resetAudienceState();
   store.clearSession();
   store.persistSession();

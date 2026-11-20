@@ -34,9 +34,47 @@ test("каждый поиск создаёт вкладку, а переключ
   assert.equal(store.searchHistory.length, 2);
   assert.equal(store.searchHistory[0].results.length, 2);
   assert.equal(store.selectSearch(firstId), true);
-  assert.equal(store.targetAudienceDescription, "Авто и мотоциклы");
+  assert.equal(store.searchQuery, "Авто и мотоциклы");
+  assert.equal(store.brandDescription, "Авто и мотоциклы");
+  assert.equal(store.targetAudienceDescription, "");
   assert.deepEqual(store.searchResults, [{ id: 1 }]);
   assert.equal(store.activeSearchId, firstId);
+});
+
+test("портрет ЦА не заменяет исходный запрос после анализа бренда", () => {
+  const store = new AppStore();
+  const brand = "Натуральная косметика для чувствительной кожи";
+  const audience = "Женщины 25–45 лет, интересуются уходом за кожей";
+  store.brandDescription = brand;
+  store.searchQuery = brand;
+
+  store.applyBrandAnalysis({
+    target_audience_description: audience,
+    direct_cluster: { name: "Уходовая косметика", dense_query: "косметика уход за кожей", semantic_topics: [] },
+    audience_clusters: [],
+    inferred_filters: null,
+  });
+  const request = store.buildSearchRequest(store.searchQuery);
+
+  assert.equal(store.searchQuery, brand);
+  assert.equal(store.targetAudienceDescription, audience);
+  assert.equal(request.query, audience);
+  assert.deepEqual(request.direct_cluster, { name: "Уходовая косметика", dense_query: "косметика уход за кожей", semantic_topics: [] });
+});
+
+test("история сохраняет исходный запрос и портрет ЦА раздельно", () => {
+  const store = new AppStore();
+  store.rememberSearch({
+    query: "Детские товары",
+    targetAudienceDescription: "Родители детей дошкольного возраста",
+    results: [{ id: 1 }],
+    searchMode: "direct",
+  });
+  store.selectSearch(store.activeSearchId);
+
+  assert.equal(store.searchQuery, "Детские товары");
+  assert.equal(store.brandDescription, "Детские товары");
+  assert.equal(store.targetAudienceDescription, "Родители детей дошкольного возраста");
 });
 
 test("история сохраняется в сессии и переживает создание нового store", () => {
@@ -82,4 +120,27 @@ test("показываются пять запросов, остальные в 
   assert.match(visibleMarkup, /data-search-id="search-10"/);
   assert.match(visibleMarkup, /aria-selected="true"/);
   assert.match(container.innerHTML, /Ещё 7/);
+});
+
+
+test("сброс к бренду сохраняет прежние запросы для показа на первом шаге", () => {
+  const store = new AppStore();
+  store.brandDescription = "Натуральная косметика";
+  store.targetAudienceDescription = "Женщины 25–45 лет";
+  store.currentStep = 3;
+  store.rememberSearch({
+    query: "Натуральная косметика",
+    targetAudienceDescription: "Женщины 25–45 лет",
+    results: [{ id: 1 }],
+    searchMode: "direct",
+  });
+
+  store.resetAudienceState();
+
+  assert.equal(store.currentStep, 1);
+  assert.equal(store.activeSearchId, null);
+  assert.equal(store.searchResults.length, 0);
+  assert.equal(store.searchHistory.length, 1);
+  assert.equal(store.searchHistory[0].query, "Натуральная косметика");
+  assert.equal(store.brandDescription, "Натуральная косметика");
 });

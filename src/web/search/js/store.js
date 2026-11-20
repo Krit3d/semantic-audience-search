@@ -252,10 +252,11 @@ export class AppStore {
     if (this.searchMode !== "similar") this.searchMode = "direct";
     if (this.searchResults.length > 0 && this.searchHistory.length === 0) {
       this.rememberSearch({
-        query: this.targetAudienceDescription || this.searchQuery,
+        query: this.brandDescription || this.searchQuery,
         results: this.searchResults,
         metadata: this.queryMetadata,
         searchMode: this.searchMode,
+        targetAudienceDescription: this.targetAudienceDescription,
       });
     }
     if (this.activeSearchId && !this.searchHistory.some((entry) => entry.id === this.activeSearchId)) {
@@ -263,7 +264,7 @@ export class AppStore {
     }
   }
 
-  rememberSearch({ query, results, metadata, searchMode }) {
+  rememberSearch({ query, results, metadata, searchMode, targetAudienceDescription }) {
     const id = globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
       ? globalThis.crypto.randomUUID()
       : `search-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -273,6 +274,7 @@ export class AppStore {
       results: Array.isArray(results) ? results : [],
       metadata: metadata || null,
       searchMode: searchMode === "similar" ? "similar" : "direct",
+      targetAudienceDescription: targetAudienceDescription || "",
       colorIndex: this.searchHistory.length % 8,
       createdAt: Date.now(),
     };
@@ -287,8 +289,9 @@ export class AppStore {
     this.searchResults = entry.results;
     this.queryMetadata = entry.metadata || null;
     this.searchMode = entry.searchMode === "similar" ? "similar" : "direct";
-    this.targetAudienceDescription = entry.query;
+    this.targetAudienceDescription = entry.targetAudienceDescription || (this.searchMode === "similar" ? entry.query : "");
     this.searchQuery = entry.query;
+    if (this.searchMode === "direct") this.brandDescription = entry.query;
     this.currentStep = 3;
     this.isAudienceConfirmed = true;
     this.platformFilter = "all";
@@ -408,7 +411,7 @@ export class AppStore {
   applyBrandAnalysis(data) {
     if (!data) return;
     this.targetAudienceDescription = data.target_audience_description || "";
-    this.searchQuery = data.target_audience_description || "";
+    this.searchQuery = this.brandDescription || this.searchQuery;
     this.directCluster = data.direct_cluster || null;
     this.audienceClusters = Array.isArray(data.audience_clusters) ? data.audience_clusters : [];
     this.isAudienceConfirmed = true;

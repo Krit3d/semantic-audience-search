@@ -226,6 +226,32 @@ export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
             creators={creators}
             shortlist={shortlist}
             onChanged={load}
+            onShortlistChanged={(row, inShort) => {
+              setCreators(prev => prev.map(creator => (
+                creatorAccountId(creator) === row.accountId
+                  ? { ...creator, is_shortlisted: inShort }
+                  : creator
+              )));
+              setShortlist(prev => {
+                if (!inShort) return prev.filter(item => item.account_id !== row.accountId);
+                if (prev.some(item => item.account_id === row.accountId)) return prev;
+                return [...prev, {
+                  account_id: row.accountId,
+                  added_at: new Date().toISOString(),
+                  search_query: row.searchQuery || null,
+                  primary_tone: null,
+                  author: {
+                    id: row.accountId,
+                    platform: row.soc,
+                    username: row.nick.replace(/^@/, ''),
+                    title: row.name,
+                    subscribers_count: row.followers,
+                    static_avg_er: row.er,
+                    category_path: null,
+                  },
+                }];
+              });
+            }}
           />
         )}
 
@@ -412,10 +438,11 @@ function NewBrandModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   );
 }
 
-function AuthorsSection({ creators, shortlist, onChanged }: {
+function AuthorsSection({ creators, shortlist, onChanged, onShortlistChanged }: {
   creators: CreatorRecord[];
   shortlist: ShortlistItem[];
   onChanged: () => void;
+  onShortlistChanged: (row: AuthorRow, inShort: boolean) => void;
 }) {
   const toast = useToast();
   const [tab, setTab] = useState<'short' | 'similar'>('short');
@@ -503,7 +530,7 @@ function AuthorsSection({ creators, shortlist, onChanged }: {
       ? api.setShortlistSelection(row.accountId, next)
       : api.exportShortlist([row.accountId]);
     request
-      .then(() => onChanged())
+      .then(() => onShortlistChanged(row, next))
       .catch(() => {
         setShortOverrides(prev => ({ ...prev, [row.accountId]: row.inShort }));
         toast('err', 'Не удалось сохранить состояние шорт-листа');

@@ -7,6 +7,7 @@ from src.api.instagram_schemas import (
     InstagramAccountDeleteResponse,
     SenderAccountResponse,
 )
+from src.api.services.instagram_account_cache import InstagramAccountCache
 from src.api.services.instagram_accounts import InstagramAccountServiceError
 from src.api.services.sender_accounts import SenderAccountService
 from src.db.database import Database
@@ -16,7 +17,11 @@ router = APIRouter(prefix="/brands/{brand_id}/accounts", tags=["CRM Brand Accoun
 
 
 def get_sender_account_service(request: Request, db: Database = Depends(get_db)) -> SenderAccountService:
-    return SenderAccountService(db, request.app.state.settings)
+    cache = getattr(request.app.state, "instagram_account_cache", None)
+    if cache is None:
+        cache = InstagramAccountCache()
+        request.app.state.instagram_account_cache = cache
+    return SenderAccountService(db, request.app.state.settings, cache=cache)
 
 
 def raise_service_error(error: InstagramAccountServiceError) -> None:

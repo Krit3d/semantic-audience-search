@@ -10,6 +10,7 @@ from src.api.instagram_schemas import (
 )
 from src.api.services.bridgit_client import BridgitAPIError, BridgitClient
 from src.api.services.communication_domain import ensure_sender_account, handle_sender_unavailable, sync_legacy_pool
+from src.api.services.instagram_account_cache import InstagramAccountCache
 from src.api.services.instagram_password_cipher import InstagramPasswordCipher
 from src.api.services.usage_quota import ensure_usage_limit
 from src.config.config import Settings
@@ -19,7 +20,7 @@ from src.db.models import Brand, SenderAccount, User, UserInstagramAccount
 logger = logging.getLogger(__name__)
 
 _ACTION_BY_STATUS = {
-    "bad_password": "password",
+    "bad_password": "password_and_two_factor",
     "rate_limit_error": "instagram_notification",
     "not_logged_in": "two_factor",
     "not_logged_in_bad": "two_factor",
@@ -37,9 +38,15 @@ class InstagramAccountServiceError(RuntimeError):
 
 
 class InstagramAccountService:
-    def __init__(self, db: Database, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        cache: InstagramAccountCache | None = None,
+    ) -> None:
         self._db = db
         self._settings = settings
+        self._cache = cache
 
     def _client(self) -> BridgitClient:
         if not self._settings.bridgit_api_key:
@@ -62,6 +69,29 @@ class InstagramAccountService:
     @staticmethod
     def _normalize_login(login: str) -> str:
         return login.strip().lstrip("@").lower()
+
+    @staticmethod
+    def _validate_confirmation(
+        account: UserInstagramAccount | SenderAccount,
+        password: str | None,
+        two_factor: str | None,
+    ) -> None:
+        if account.status != "bad_password":
+            return
+        if password is None:
+            raise InstagramAccountServiceError(
+                400,
+                "password_required",
+                "После ошибки входа введите пароль и новый резервный код",
+                "password",
+            )
+        if two_factor is None or not two_factor.strip():
+            raise InstagramAccountServiceError(
+                400,
+                "two_factor_required",
+                "После ошибки входа введите пароль и новый резервный код",
+                "two_factor",
+            )
 
     @staticmethod
     def _response(account: UserInstagramAccount) -> InstagramAccountResponse:
@@ -94,6 +124,9 @@ class InstagramAccountService:
         return InstagramAccountServiceError(502, "bridgit_error", "Не удалось выполнить запрос к Bridgit")
 
     async def list_accounts(self, user_id: int) -> list[InstagramAccountResponse]:
+        cached = self._cache.get_list(user_id) if self._cache else None
+        if cached is not None:
+            return cached
         async with self._db.async_session() as session:
             stmt = (
                 select(UserInstagramAccount)
@@ -102,12 +135,21 @@ class InstagramAccountService:
                 .order_by(UserInstagramAccount.created_at.asc())
             )
             accounts = list((await session.execute(stmt)).scalars().all())
-            return [self._response(account) for account in accounts]
+            responses = [self._response(account) for account in accounts]
+        if self._cache:
+            self._cache.set_list(user_id, responses)
+        return responses
 
     async def get_account(self, user_id: int, account_id: int) -> InstagramAccountResponse:
+        cached = self._cache.get_account(user_id, account_id) if self._cache else None
+        if cached is not None:
+            return cached
         async with self._db.async_session() as session:
             account = await self._owned_account(session, user_id, account_id)
-            return self._response(account)
+            response = self._response(account)
+        if self._cache:
+            self._cache.set_account(user_id, response)
+        return response
 
     async def add_account(
         self,
@@ -191,6 +233,8 @@ class InstagramAccountService:
                     await session.refresh(account)
                     response = self._response(account)
             logger.info("Instagram account queued user_id=%s account_id=%s", user_id, response.id)
+            if self._cache:
+                self._cache.invalidate_user(user_id)
             return response
         except BridgitAPIError as error:
             raise self._translate_bridgit_error(error) from None
@@ -220,6 +264,7 @@ class InstagramAccountService:
             async with self._db.async_session() as session:
                 async with session.begin():
                     account = await self._owned_account(session, user_id, account_id, for_update=True)
+                    self._validate_confirmation(account, password, two_factor)
                     actual_password = password
                     if actual_password is None:
                         if account.password_ciphertext is None or account.password_nonce is None:
@@ -242,6 +287,8 @@ class InstagramAccountService:
                     await session.refresh(account)
                     response = self._response(account)
             logger.info("Instagram account update queued user_id=%s account_id=%s", user_id, account_id)
+            if self._cache:
+                self._cache.invalidate_user(user_id)
             return response
         except BridgitAPIError as error:
             raise self._translate_bridgit_error(error) from None
@@ -279,6 +326,8 @@ class InstagramAccountService:
                     await session.refresh(account)
                     response = self._response(account)
             logger.info("Instagram account reset queued user_id=%s account_id=%s", user_id, account_id)
+            if self._cache:
+                self._cache.invalidate_user(user_id)
             return response
         except BridgitAPIError as error:
             raise self._translate_bridgit_error(error) from None
@@ -318,12 +367,15 @@ class InstagramAccountService:
                     sender.lease_owner = None
                     sender.lease_expires_at = None
                     await handle_sender_unavailable(session, sender, "deleted")
-                    return InstagramAccountDeleteResponse(
+                    response = InstagramAccountDeleteResponse(
                         status="deleted",
                         id=account.id,
                         login=account.login,
                         was_last_account=active_count == 1,
                     )
+            if self._cache:
+                self._cache.invalidate_user(user_id)
+            return response
         except BridgitAPIError as error:
             raise self._translate_bridgit_error(error) from None
 

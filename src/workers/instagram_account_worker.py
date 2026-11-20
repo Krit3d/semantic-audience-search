@@ -25,6 +25,7 @@ _ACTION_STATUSES = {
     "rate_limit_error",
     "not_logged_in",
     "not_logged_in_bad",
+    "not_logged_in_bad_sms",
     "email_code",
 }
 _KNOWN_STATUSES = _ACTION_STATUSES | {"needcheck"}
@@ -216,7 +217,7 @@ class InstagramAccountWorker:
                 account.stuck_warning_sent_at = now
                 logger.warning("Instagram confirmation is stuck account_id=%s", account.id)
             return
-        account.status = result
+        account.status = "email_code" if result == "not_logged_in_bad_sms" else result
         account.next_poll_at = None
         if result == "ok":
             account.stuck_warning_sent_at = None
@@ -370,11 +371,11 @@ class InstagramAccountWorker:
         account.promo = promo if isinstance(promo, str) else None
         account.remote_status = remote_status if isinstance(remote_status, str) else None
         account.last_synced_at = now
-        protected = {"bad_password", "not_logged_in", "not_logged_in_bad", "email_code", "rate_limit_error"}
+        protected = {"bad_password", "not_logged_in", "not_logged_in_bad", "not_logged_in_bad_sms", "email_code", "rate_limit_error"}
         if remote_status != "ok" and (account.status in protected or account.status not in {"in_queue", "needcheck", "ok", "error"}):
             return
         if isinstance(remote_status, str) and remote_status in _KNOWN_STATUSES:
-            account.status = remote_status
+            account.status = "email_code" if remote_status == "not_logged_in_bad_sms" else remote_status
             account.last_error_code = None if remote_status in {"ok", "needcheck"} else remote_status
             account.next_poll_at = None if remote_status in _ACTION_STATUSES else account.next_poll_at
 

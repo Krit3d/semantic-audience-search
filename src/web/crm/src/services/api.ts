@@ -582,7 +582,7 @@ export interface InstagramAccountItem {
   billing: string | null;
   promo: string | null;
   remote_status: string | null;
-  action_required: 'password' | 'instagram_notification' | 'two_factor' | 'email_code' | null;
+  action_required: 'password' | 'password_and_two_factor' | 'instagram_notification' | 'two_factor' | 'email_code' | null;
   stuck: boolean;
   created_at: string;
   updated_at: string;

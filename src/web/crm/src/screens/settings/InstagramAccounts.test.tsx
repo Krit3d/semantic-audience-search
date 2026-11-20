@@ -74,9 +74,9 @@ describe('InstagramAccounts', () => {
     const user = userEvent.setup();
     render(<InstagramAccounts />);
     await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
-    await user.type(screen.getByLabelText('Логин Instagram (юзернейм)'), 'creator');
-    await user.type(screen.getByLabelText('Пароль'), 'private-password');
-    const backupCode = screen.getByLabelText(/2FA/);
+    await user.type(screen.getByLabelText('Логин Instagram (юзернейм) *'), 'creator');
+    await user.type(screen.getByLabelText('Пароль *'), 'private-password');
+    const backupCode = screen.getByLabelText('Резервный код 2FA *');
     expect(backupCode).toBeRequired();
     expect(screen.getByText(/Без резервного кода добавить аккаунт нельзя/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Добавить' })).toBeDisabled();
@@ -106,8 +106,8 @@ describe('InstagramAccounts', () => {
     const user = userEvent.setup();
     render(<InstagramAccounts />);
     await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
-    await user.type(screen.getByLabelText('Логин Instagram (юзернейм)'), 'creator');
-    await user.type(screen.getByLabelText('Пароль'), 'private-password');
+    await user.type(screen.getByLabelText('Логин Instagram (юзернейм) *'), 'creator');
+    await user.type(screen.getByLabelText('Пароль *'), 'private-password');
     await user.type(screen.getByLabelText(/2FA/), '123456');
     const submit = screen.getByRole('button', { name: 'Добавить' });
     await user.click(submit);
@@ -127,17 +127,28 @@ describe('InstagramAccounts', () => {
     await waitFor(() => expect(mockedApi.confirmInstagramAccount).toHaveBeenCalledWith(7, { two_factor: '123456' }));
   });
 
-  it('resets connection with saved credentials without requiring a new password', async () => {
-    mockedApi.getInstagramAccounts.mockResolvedValue([account({ status: 'bad_password' })]);
-    mockedApi.resetInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
+  it('requires a new password and fresh backup code after bad_password', async () => {
+    mockedApi.getInstagramAccounts.mockResolvedValue([account({ status: 'bad_password', action_required: 'password_and_two_factor' })]);
+    mockedApi.confirmInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
     const user = userEvent.setup();
     render(<InstagramAccounts />);
 
-    expect(await screen.findByText('Instagram не подтвердил вход. Можно повторить с сохранёнными данными.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Начать подключение заново' }));
+    expect(await screen.findByText('Введите пароль и новый резервный код 2FA')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Ввести пароль и код' }));
+    const password = screen.getByLabelText('Новый пароль *');
+    const backupCode = screen.getByLabelText(/2FA/);
+    expect(password).toBeRequired();
+    expect(backupCode).toBeRequired();
+    expect(screen.getByRole('button', { name: 'Подтвердить' })).toBeDisabled();
+    await user.type(password, 'new-private-password');
+    await user.type(backupCode, ' 654321 ');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить' }));
 
-    await waitFor(() => expect(mockedApi.resetInstagramAccount).toHaveBeenCalledWith(7));
-    expect(screen.queryByLabelText('Новый пароль')).not.toBeInTheDocument();
+    await waitFor(() => expect(mockedApi.confirmInstagramAccount).toHaveBeenCalledWith(7, {
+      password: 'new-private-password',
+      two_factor: '654321',
+    }));
+    expect(mockedApi.resetInstagramAccount).not.toHaveBeenCalled();
     expect(screen.queryByText('bad_password')).not.toBeInTheDocument();
   });
 
@@ -168,9 +179,19 @@ describe('InstagramAccounts', () => {
     vi.useRealTimers();
   });
 
-  it('shows stuck warning', async () => {
+  it('restarts a stuck confirmation with a fresh backup code', async () => {
     mockedApi.getInstagramAccounts.mockResolvedValue([account({ status: 'needcheck', stuck: true })]);
+    mockedApi.confirmInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
+    const user = userEvent.setup();
     render(<InstagramAccounts />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Проверка длится больше 20 минут');
+
+    await user.click(screen.getByRole('button', { name: 'Подтвердить заново' }));
+    expect(screen.queryByLabelText(/пароль/i)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText(/2FA/), '123456');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+    await waitFor(() => expect(mockedApi.confirmInstagramAccount).toHaveBeenCalledWith(7, { two_factor: '123456' }));
+    expect(mockedApi.resetInstagramAccount).not.toHaveBeenCalled();
   });
 });

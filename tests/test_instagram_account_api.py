@@ -12,7 +12,7 @@ from src.api.instagram_schemas import InstagramAccountResponse
 from src.api.routers.crm.instagram_accounts import get_instagram_account_service, router
 from src.api.services.bridgit_client import BridgitAPIError
 from src.api.services.instagram_accounts import InstagramAccountService, InstagramAccountServiceError
-from src.db.models import User
+from src.db.models import User, UserInstagramAccount
 
 
 class FakeInstagramService:
@@ -162,11 +162,50 @@ async def test_confirm_resume_and_delete_routes() -> None:
     assert delete.json()["was_last_account"] is True
 
 
+@pytest.mark.asyncio
+async def test_confirm_trims_backup_code() -> None:
+    service = FakeInstagramService()
+    transport = httpx.ASGITransport(app=make_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/crm/instagram-accounts/7/confirm",
+            json={"two_factor": " 123456 "},
+        )
+    assert response.status_code == 200
+    assert service.calls[-1] == (11, 7, None, "123456")
+
+
+@pytest.mark.parametrize(
+    ("password", "two_factor", "field"),
+    [
+        (None, "123456", "password"),
+        ("new-password", None, "two_factor"),
+        ("new-password", "   ", "two_factor"),
+    ],
+)
+def test_bad_password_confirmation_requires_complete_credentials(
+    password: str | None,
+    two_factor: str | None,
+    field: str,
+) -> None:
+    item = UserInstagramAccount(status="bad_password")
+    with pytest.raises(InstagramAccountServiceError) as error:
+        InstagramAccountService._validate_confirmation(item, password, two_factor)
+    assert error.value.status_code == 400
+    assert error.value.field == field
+
+
+def test_bad_password_confirmation_accepts_password_and_backup_code() -> None:
+    item = UserInstagramAccount(status="bad_password")
+    InstagramAccountService._validate_confirmation(item, "new-password", "123456")
+
+
 @pytest.mark.parametrize(
     ("error", "status", "code", "message"),
     [
         (BridgitAPIError("hidden", result="already1"), 409, "already1", "Этот профиль уже добавлен вами"),
         (BridgitAPIError("hidden", result="already2"), 409, "already2", "Этот профиль уже используется другой командой"),
+        (BridgitAPIError("hidden", result="bad_password"), 502, "bridgit_error", "Не удалось выполнить запрос к Bridgit"),
         (BridgitAPIError("hidden", field="country"), 400, "missed_params", "Не заполнен параметр: country"),
         (BridgitAPIError("hidden", status_code=504), 504, "bridgit_timeout", "Bridgit не ответил вовремя"),
         (BridgitAPIError("secret"), 502, "bridgit_error", "Не удалось выполнить запрос к Bridgit"),

@@ -55,7 +55,7 @@ const STATUS_LABELS: Record<InstagramAccountItem['status'], string> = {
   in_queue: 'Проверка...',
   needcheck: 'Проверка ещё идёт, подождите 1 минуту',
   ok: 'Аккаунт подтверждён и активен',
-  bad_password: 'Instagram не подтвердил вход. Можно повторить с сохранёнными данными.',
+  bad_password: 'Введите пароль и новый резервный код 2FA',
   rate_limit_error: 'Откройте Instagram и проверьте уведомления',
   not_logged_in: 'Введите резервный или 2FA-код',
   not_logged_in_bad: 'Код неверен. Введите его повторно',
@@ -205,20 +205,6 @@ function InstagramAccountCard({ account, brand, brandId, onUpdated, onDelete }: 
   const toast = useToast();
   const needsForm = ['not_logged_in', 'not_logged_in_bad', 'email_code'].includes(account.status);
 
-  const reset = async () => {
-    if (resuming) return;
-    setResuming(true);
-    try {
-      onUpdated(brandId
-        ? await api.resetInstagramAccount(account.id, brandId)
-        : await api.resetInstagramAccount(account.id));
-    } catch (reason: unknown) {
-      toast('err', reason instanceof Error ? reason.message : 'Не удалось начать подключение заново');
-    } finally {
-      setResuming(false);
-    }
-  };
-
   const resume = async () => {
     if (resuming) return;
     setResuming(true);
@@ -251,16 +237,11 @@ function InstagramAccountCard({ account, brand, brandId, onUpdated, onDelete }: 
       <div className="text-[13px] font-semibold text-body">{STATUS_LABELS[account.status]}</div>
       {account.stuck && (
         <div role="alert" className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[12.5px] font-semibold">
-          <ShieldAlert size={16} className="shrink-0 mt-0.5" />Проверка длится больше 20 минут. Начните подключение заново — пароль повторно вводить не нужно.
+          <ShieldAlert size={16} className="shrink-0 mt-0.5" />Проверка длится больше 20 минут. Повторите подтверждение с новым резервным кодом — пароль повторно вводить не нужно.
         </div>
       )}
-      {account.status === 'bad_password' && (
-        <div className="flex flex-wrap gap-2">
-          <Btn size="sm" disabled={resuming} onClick={() => void reset()}>{resuming ? 'Начинаем заново…' : 'Начать подключение заново'}</Btn>
-          <Btn size="sm" variant="secondary" onClick={() => setActionOpen(true)}>Изменить пароль</Btn>
-        </div>
-      )}
-      {account.stuck && account.status !== 'bad_password' && <Btn size="sm" disabled={resuming} onClick={() => void reset()}>{resuming ? 'Начинаем заново…' : 'Начать подключение заново'}</Btn>}
+      {account.status === 'bad_password' && <Btn size="sm" onClick={() => setActionOpen(true)}>Ввести пароль и код</Btn>}
+      {account.stuck && account.status !== 'bad_password' && <Btn size="sm" onClick={() => setActionOpen(true)}>Подтвердить заново</Btn>}
       {needsForm && <Btn size="sm" variant="secondary" onClick={() => setActionOpen(true)}>Ввести код</Btn>}
       {account.status === 'rate_limit_error' && <Btn size="sm" variant="secondary" disabled={resuming} onClick={() => void resume()}>{resuming ? 'Возобновляем…' : 'Я проверил уведомления'}</Btn>}
       {actionOpen && (
@@ -294,7 +275,12 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [videoOpen, setVideoOpen] = useState(false);
   const passwordRequired = !account || account.status === 'bad_password';
-  const codeRequired = Boolean(account && ['not_logged_in', 'not_logged_in_bad', 'email_code'].includes(account.status));
+  const codeRequired = Boolean(account && (
+    account.status === 'bad_password'
+    || account.stuck
+    || ['not_logged_in', 'not_logged_in_bad', 'email_code'].includes(account.status)
+  ));
+  const isEmailCode = account?.status === 'email_code';
 
   const submit = async () => {
     if (saving) return;
@@ -304,7 +290,7 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
     try {
       const confirmation = {
         ...(password ? { password } : {}),
-        ...(code ? { two_factor: code } : {}),
+        ...(code.trim() ? { two_factor: code.trim() } : {}),
       };
       const creation = {
         login: login.trim(),
@@ -334,7 +320,7 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
   };
 
   const brandOptions = [{ v: '', label: 'Без бренда' }, ...brands.map(item => ({ v: String(item.id), label: item.name }))];
-  const valid = Boolean(account || (login.trim() && password && code.trim())) && (!passwordRequired || password) && (!codeRequired || code);
+  const valid = Boolean(account || (login.trim() && password && code.trim())) && (!passwordRequired || password) && (!codeRequired || code.trim());
 
   return (
     <>
@@ -345,14 +331,14 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
         </div>
         <div className="px-5 py-4 flex flex-col gap-3 overflow-y-auto">
           {!account && (
-            <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">Логин Instagram (юзернейм)
+            <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">Логин Instagram (юзернейм) *
               <input value={login} onChange={event => setLogin(event.target.value)} autoFocus autoComplete="username" className="h-9 px-3 rounded-lg border border-line text-[13.5px] text-ink outline-none focus:border-brand-400" />
               {fieldError === 'login' && <span className="text-red-600">{error}</span>}
             </label>
           )}
-          {(!account || passwordRequired || codeRequired) && (
-            <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">{account ? `Новый пароль${passwordRequired ? '' : ' (необязательно)'}` : 'Пароль'}
-              <input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" className="h-9 px-3 rounded-lg border border-line text-[13.5px] text-ink outline-none focus:border-brand-400" />
+          {(!account || passwordRequired) && (
+            <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">{account ? 'Новый пароль *' : 'Пароль *'}
+              <input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required={passwordRequired} className="h-9 px-3 rounded-lg border border-line text-[13.5px] text-ink outline-none focus:border-brand-400" />
               {fieldError === 'password' && <span className="text-red-600">{error}</span>}
             </label>
           )}
@@ -371,7 +357,7 @@ function InstagramAccountForm({ account, brands, fixedBrandId, onClose, onAdded 
           )}
           {(codeRequired || !account) && (
             <div className="flex flex-col gap-1">
-              <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">Резервный код 2FA (обязательно)
+              <label className="flex flex-col gap-1 text-[11.5px] font-semibold text-muted">Резервный код 2FA *
                 <input value={code} onChange={event => setCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" required className="h-9 px-3 rounded-lg border border-line text-[13.5px] text-ink outline-none focus:border-brand-400" />
               </label>
               <p className="m-0 text-[12px] leading-relaxed text-muted">Для добавления аккаунта включите двухфакторную авторизацию в Instagram и введите один из резервных кодов. Без резервного кода добавить аккаунт нельзя. <button type="button" onClick={() => setVideoOpen(true)} className="font-bold text-ink underline underline-offset-2 hover:text-brand-600 focus-visible:outline-2 focus-visible:outline-brand-400">Где взять резервный код?</button></p>

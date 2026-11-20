@@ -34,11 +34,12 @@ def account(status: str = "in_queue") -> UserInstagramAccount:
     )
 
 
-@pytest.mark.parametrize("result", ["ok", "bad_password", "rate_limit_error", "not_logged_in", "not_logged_in_bad", "email_code"])
+@pytest.mark.parametrize("result", ["ok", "bad_password", "rate_limit_error", "not_logged_in", "not_logged_in_bad", "not_logged_in_bad_sms", "email_code"])
 def test_terminal_and_action_statuses_stop_polling(result: str) -> None:
     item = account()
     InstagramAccountWorker.apply_status(item, result, NOW, settings())
-    assert item.status == result
+    expected_status = "email_code" if result == "not_logged_in_bad_sms" else result
+    assert item.status == expected_status
     assert item.next_poll_at is None
     assert item.last_polled_at == NOW
     assert item.lease_owner is None
@@ -94,7 +95,7 @@ def test_sync_updates_safe_fields_and_bad_password() -> None:
     assert item.next_poll_at is None
 
 
-@pytest.mark.parametrize("status", ["not_logged_in", "not_logged_in_bad", "email_code", "bad_password", "rate_limit_error"])
+@pytest.mark.parametrize("status", ["not_logged_in", "not_logged_in_bad", "not_logged_in_bad_sms", "email_code", "bad_password", "rate_limit_error"])
 def test_sync_does_not_overwrite_user_action(status: str) -> None:
     item = account(status)
     InstagramAccountWorker.apply_sync(item, {"billing": "active", "promo": "none", "status": "needcheck"}, NOW)
@@ -103,7 +104,7 @@ def test_sync_does_not_overwrite_user_action(status: str) -> None:
     assert item.last_synced_at == NOW
 
 
-@pytest.mark.parametrize("status", ["bad_password", "rate_limit_error", "not_logged_in", "not_logged_in_bad", "email_code"])
+@pytest.mark.parametrize("status", ["bad_password", "rate_limit_error", "not_logged_in", "not_logged_in_bad", "not_logged_in_bad_sms", "email_code"])
 def test_sync_remote_ok_clears_stale_user_action(status: str) -> None:
     item = account(status)
     item.last_error_code = status

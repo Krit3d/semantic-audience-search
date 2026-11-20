@@ -13,7 +13,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from starlette.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
@@ -382,8 +382,8 @@ async def get_media(filename: str, request: Request) -> Response:
         cd = resp.headers.get("content-disposition")
         if cd:
             headers["Content-Disposition"] = cd
-        return StreamingResponse(
-            resp.aiter_bytes(),
+        return Response(
+            content=resp.content,
             media_type=resp.headers.get("content-type", "application/octet-stream"),
             headers=headers,
         )

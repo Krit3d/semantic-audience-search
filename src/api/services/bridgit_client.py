@@ -1,9 +1,13 @@
 import asyncio
+import json
+import logging
 import random
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class BridgitAPIError(RuntimeError):
@@ -15,12 +19,16 @@ class BridgitAPIError(RuntimeError):
         error_code: int | None = None,
         result: str | None = None,
         field: str | None = None,
+        provider_message: str | None = None,
+        provider_explain: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
         self.result = result
         self.field = field
+        self.provider_message = provider_message
+        self.provider_explain = provider_explain
 
 
 class BridgitTimeoutError(BridgitAPIError):
@@ -77,9 +85,10 @@ class BridgitClient:
     @staticmethod
     def _payload_error(data: dict[str, Any], fallback: str) -> BridgitAPIError:
         error_code = data.get("error_code")
-        result = data.get("result")
+        raw_result = data.get("result")
         explain = data.get("explain")
         message = data.get("message")
+        result = raw_result if isinstance(raw_result, str) else explain if explain in {"already1", "already2"} else None
         field = explain if message == "missed_params" and isinstance(explain, str) else None
         safe_message = "Bridgit rejected the request"
         if message == "missed_params":
@@ -91,8 +100,10 @@ class BridgitClient:
         return BridgitAPIError(
             safe_message if fallback == "" else fallback,
             error_code=error_code if isinstance(error_code, int) else None,
-            result=result if isinstance(result, str) else None,
+            result=result,
             field=field,
+            provider_message=message if isinstance(message, str) else None,
+            provider_explain=explain if isinstance(explain, str) else None,
         )
 
     @staticmethod
@@ -100,6 +111,30 @@ class BridgitClient:
         if data.get("status") != "success":
             raise BridgitClient._payload_error(data, "")
         return data
+
+    @staticmethod
+    def _log_response(method: str, path: str, http_status: int, data: dict[str, Any] | None) -> None:
+        provider_status = data.get("status") if data else None
+        details = (
+            method,
+            path,
+            http_status,
+            provider_status,
+            data.get("error_code") if data else None,
+            data.get("message") if data else None,
+            data.get("result") if data and isinstance(data.get("result"), (str, int, float)) else None,
+            data.get("explain") if data else None,
+        )
+        if http_status != 200 or provider_status != "success":
+            logger.warning(
+                "Bridgit response method=%s path=%s http_status=%s status=%s error_code=%s message=%s result=%s explain=%s",
+                *details,
+            )
+        else:
+            logger.info(
+                "Bridgit response method=%s path=%s http_status=%s status=%s error_code=%s message=%s result=%s explain=%s",
+                *details,
+            )
 
     async def _request(
         self,
@@ -132,28 +167,36 @@ class BridgitClient:
                         timeout=request_timeout,
                     )
             except httpx.TimeoutException:
+                logger.warning("Bridgit timeout method=%s path=%s attempt=%s", method, path, attempt + 1)
                 if attempt + 1 < attempts:
                     await self._backoff(attempt)
                     continue
                 raise BridgitTimeoutError() from None
-            except httpx.HTTPError:
+            except httpx.HTTPError as error:
+                logger.warning(
+                    "Bridgit transport error method=%s path=%s attempt=%s error_type=%s",
+                    method,
+                    path,
+                    attempt + 1,
+                    type(error).__name__,
+                )
                 if is_get and attempt + 1 < attempts:
                     await self._backoff(attempt)
                     continue
                 raise BridgitAPIError("Bridgit is unavailable") from None
-            if is_get and response.status_code in {500, 502, 504} and attempt + 1 < attempts:
-                await self._backoff(attempt)
-                continue
-            if response.status_code == 504 and is_get:
-                raise BridgitTimeoutError()
             if response.status_code != 200:
-                if response.status_code == 400:
-                    try:
-                        error_data = response.json()
-                    except (ValueError, TypeError):
-                        error_data = None
-                    if isinstance(error_data, dict):
-                        raise BridgitClient._payload_error(error_data, "")
+                try:
+                    error_data = response.json()
+                except (ValueError, TypeError):
+                    error_data = None
+                self._log_response(method, path, response.status_code, error_data if isinstance(error_data, dict) else None)
+                if is_get and response.status_code in {500, 502, 504} and attempt + 1 < attempts:
+                    await self._backoff(attempt)
+                    continue
+                if response.status_code == 504 and is_get:
+                    raise BridgitTimeoutError()
+                if response.status_code == 400 and isinstance(error_data, dict):
+                    raise BridgitClient._payload_error(error_data, "")
                 raise BridgitAPIError(
                     f"Bridgit returned HTTP {response.status_code}",
                     status_code=502,
@@ -161,9 +204,12 @@ class BridgitClient:
             try:
                 data = response.json()
             except (ValueError, TypeError):
+                self._log_response(method, path, response.status_code, None)
                 raise BridgitAPIError("Bridgit returned invalid JSON") from None
             if not isinstance(data, dict):
+                self._log_response(method, path, response.status_code, None)
                 raise BridgitAPIError("Bridgit returned an unexpected payload")
+            self._log_response(method, path, response.status_code, data)
             return data
         raise BridgitAPIError("Bridgit request failed")
 
@@ -337,6 +383,82 @@ class BridgitClient:
             "/direct/waiting",
             payload={"api_key": self._api_key, "login": target_login},
         ))
+
+    async def _get_public_direct(
+        self,
+        path: str,
+        login: str,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "api_key": self._api_key,
+            "login": self._clean_login(login),
+        }
+        if extra:
+            payload.update(extra)
+        attempts = self._get_retries + 1
+        for attempt in range(attempts):
+            data = self._ensure_success(await self._request(
+                "GET",
+                path,
+                payload=payload,
+                timeout=self._web_timeout,
+            ))
+            result = data.get("result")
+            if not isinstance(result, dict) or result.get("status") != "error":
+                return data
+            if attempt + 1 < attempts:
+                await self._backoff(attempt)
+        raise BridgitAPIError("Bridgit Direct returned an error")
+
+    async def get_direct_inbox(
+        self,
+        login: str,
+        *,
+        general: bool = False,
+        oldest_cursor: Any | None = None,
+    ) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if general:
+            extra["general"] = 1
+        if oldest_cursor is not None:
+            extra["oldest_cursor"] = (
+                json.dumps(oldest_cursor, separators=(",", ":"))
+                if isinstance(oldest_cursor, dict)
+                else str(oldest_cursor)
+            )
+        return await self._get_public_direct("/direct/inbox", login, extra)
+
+    async def get_direct_requests(
+        self,
+        login: str,
+        *,
+        oldest_cursor: Any | None = None,
+    ) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if oldest_cursor is not None:
+            extra["oldest_cursor"] = (
+                json.dumps(oldest_cursor, separators=(",", ":"))
+                if isinstance(oldest_cursor, dict)
+                else str(oldest_cursor)
+            )
+        return await self._get_public_direct("/direct/requests", login, extra)
+
+    async def get_direct_thread(
+        self,
+        login: str,
+        thread_id: str,
+        *,
+        oldest_cursor: Any | None = None,
+    ) -> dict[str, Any]:
+        extra: dict[str, Any] = {"thread_id": thread_id}
+        if oldest_cursor is not None:
+            extra["oldest_cursor"] = (
+                json.dumps(oldest_cursor, separators=(",", ":"))
+                if isinstance(oldest_cursor, dict)
+                else str(oldest_cursor)
+            )
+        return await self._get_public_direct("/direct/thread", login, extra)
 
     def _web_headers(self) -> dict[str, str]:
         if not self._web_api_key or not self._web_cookie:

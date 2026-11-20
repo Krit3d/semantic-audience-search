@@ -2,22 +2,64 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
+def _public_inbox(payload: dict[str, Any]) -> dict[str, Any] | None:
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return None
+    message = result.get("message")
+    if not isinstance(message, dict):
+        return None
+    inner_result = message.get("result")
+    if not isinstance(inner_result, dict):
+        return None
+    inbox = inner_result.get("inbox")
+    return inbox if isinstance(inbox, dict) else None
+
+
 def extract_inbox_threads(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        return []
-    threads = data.get("threads")
+    public_inbox = _public_inbox(payload)
+    if public_inbox is not None:
+        threads = public_inbox.get("threads")
+    else:
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return []
+        threads = data.get("threads")
     if not isinstance(threads, list):
         return []
     return [thread for thread in threads if isinstance(thread, dict)]
 
 
 def extract_thread(payload: dict[str, Any]) -> dict[str, Any] | None:
+    result = payload.get("result")
+    if isinstance(result, dict):
+        message = result.get("message")
+        if isinstance(message, dict):
+            inner_result = message.get("result")
+            if isinstance(inner_result, dict):
+                thread = inner_result.get("thread")
+                if isinstance(thread, dict):
+                    return thread
     data = payload.get("data")
     if not isinstance(data, dict):
         return None
     thread = data.get("thread")
     return thread if isinstance(thread, dict) else None
+
+
+def inbox_has_older(payload: dict[str, Any]) -> bool:
+    inbox = _public_inbox(payload)
+    return bool(inbox and inbox.get("has_older") is True)
+
+
+def inbox_oldest_cursor(payload: dict[str, Any]) -> Any | None:
+    inbox = _public_inbox(payload)
+    if not inbox:
+        return None
+    cursor = inbox.get("oldest_cursor")
+    if isinstance(cursor, (str, int, dict)) and not isinstance(cursor, bool) and cursor:
+        return cursor
+    return None
 
 
 def inbox_thread_cursor(thread: dict[str, Any]) -> str | None:
@@ -57,15 +99,47 @@ def _media_url(item: dict[str, Any], item_type: str) -> str | None:
     media = item.get(item_type)
     if not isinstance(media, dict):
         return None
+    if item_type == "voice_media":
+        media = media.get("media")
+    if isinstance(media.get("media"), dict):
+        media = media["media"]
+    if not isinstance(media, dict):
+        return None
     image_versions = media.get("image_versions2")
-    if not isinstance(image_versions, dict):
-        return None
-    candidates = image_versions.get("candidates")
-    if not isinstance(candidates, list):
-        return None
-    for candidate in candidates:
-        if isinstance(candidate, dict) and isinstance(candidate.get("url"), str):
-            return candidate["url"]
+    if isinstance(image_versions, dict):
+        candidates = image_versions.get("candidates")
+        if isinstance(candidates, list):
+            for candidate in candidates:
+                if isinstance(candidate, dict) and isinstance(candidate.get("url"), str):
+                    return candidate["url"]
+    video_versions = media.get("video_versions")
+    if isinstance(video_versions, list):
+        for candidate in video_versions:
+            if isinstance(candidate, dict) and isinstance(candidate.get("url"), str):
+                return candidate["url"]
+    audio = media.get("audio")
+    if isinstance(audio, dict) and isinstance(audio.get("audio_src"), str):
+        return audio["audio_src"]
+    for key in ("audio_src", "url", "download_url", "file_url"):
+        if isinstance(media.get(key), str):
+            return media[key]
+    return None
+
+
+def _xma_text(value: Any) -> str | None:
+    entries = value if isinstance(value, list) else [value]
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        title = entry.get("title_text") or entry.get("header_title_text")
+        target_url = entry.get("target_url")
+        parts = []
+        if isinstance(title, str) and title.strip():
+            parts.append(title.strip())
+        if isinstance(target_url, str) and target_url.strip():
+            parts.append(target_url.strip())
+        if parts:
+            return "\n".join(parts)
     return None
 
 
@@ -86,6 +160,10 @@ def _message_text(item: dict[str, Any], item_type: str, has_media: bool) -> str 
                 text = f"{text}\n{url}" if text else url
     if text is not None and text.strip():
         return text.strip()
+    if item_type.startswith("xma_"):
+        xma_text = _xma_text(item.get(item_type))
+        if xma_text:
+            return xma_text
     if item_type == "raven_media" and item.get("view_mode") == "replayable" and not has_media:
         return "Это сообщение недоступно"
     return None
@@ -104,14 +182,21 @@ def thread_incoming_events(
     for item in items:
         if not isinstance(item, dict):
             continue
+        is_outgoing = item.get("is_sent_by_viewer") is True
         item_id = item.get("item_id") or item.get("id")
         if not isinstance(item_id, (str, int)) or isinstance(item_id, bool) or not str(item_id):
             continue
         user_id = item.get("user_id") or item.get("sender_id") or item.get("author_id")
-        username = participants.get(str(user_id)) if user_id is not None else ""
-        if not username:
-            username = _clean_login(item.get("username") or item.get("sender"))
-        if not username or username == normalized_account:
+        if is_outgoing:
+            username = next(
+                (name for name in participants.values() if name != normalized_account),
+                "",
+            )
+        else:
+            username = participants.get(str(user_id)) if user_id is not None else ""
+            if not username:
+                username = _clean_login(item.get("username") or item.get("sender"))
+        if not username or (not is_outgoing and username == normalized_account):
             continue
         item_type = str(item.get("item_type") or "text")
         media_url = _media_url(item, item_type)
@@ -123,6 +208,7 @@ def thread_incoming_events(
             "username": username,
             "account_login": normalized_account,
             "text": text,
+            "direction": "outbound" if is_outgoing else "inbound",
         }
         if media_url:
             event["media_url"] = media_url

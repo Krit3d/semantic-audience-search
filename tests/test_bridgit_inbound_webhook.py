@@ -140,6 +140,83 @@ async def test_inbound_message_uses_recipient_sender_and_existing_thread() -> No
 
 
 @pytest.mark.asyncio
+async def test_outgoing_inbox_message_is_saved_as_own_message() -> None:
+    account = Account(id=31, username="author", platform="Instagram")
+    session = AsyncMock()
+    session.execute.side_effect = [
+        Result([account]),
+        Result([11]),
+        Result([]),
+        Result([]),
+    ]
+    session.scalar.side_effect = [make_sender(), None, make_channel(), make_thread()]
+    db = make_db(session)
+
+    await process_inbound_event(
+        db,
+        {
+            "message_id": "ig-own-1",
+            "username": "author",
+            "account_login": "sender",
+            "direction": "outbound",
+            "text": "Наш ответ",
+            "timestamp": "1795000002000000",
+        },
+        SimpleNamespace(),
+        allow_outgoing=True,
+    )
+
+    message = session.add.call_args.args[0]
+    assert message.sender_type == "user"
+    assert message.account_id == 31
+    assert message.thread_id == 51
+    assert message.sender_account_id == 7
+    assert message.external_message_id == "ig-own-1"
+    assert message.is_read is True
+    assert message.delivery_status == "sent"
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_outgoing_inbox_message_reconciles_existing_crm_message() -> None:
+    account = Account(id=31, username="author", platform="Instagram")
+    existing = SimpleNamespace(
+        external_message_id="bridgit:queued:91:1795000000",
+        delivery_status="queued",
+        is_read=False,
+    )
+    session = AsyncMock()
+    session.execute.side_effect = [
+        Result([account]),
+        Result([11]),
+        Result([]),
+        Result([existing]),
+    ]
+    session.scalar.return_value = make_sender()
+    db = make_db(session)
+
+    await process_inbound_event(
+        db,
+        {
+            "message_id": "ig-own-1",
+            "username": "author",
+            "account_login": "sender",
+            "direction": "outbound",
+            "text": "Наш ответ",
+            "timestamp": "1795000002000000",
+        },
+        SimpleNamespace(),
+        allow_outgoing=True,
+    )
+
+    assert existing.external_message_id == "ig-own-1"
+    assert existing.delivery_status == "sent"
+    assert existing.is_read is True
+    session.add.assert_not_called()
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_unknown_recipient_does_not_fallback_to_another_user() -> None:
     account = Account(id=31, username="author", platform="Instagram")
     session = AsyncMock()

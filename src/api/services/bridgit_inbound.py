@@ -3,7 +3,7 @@ import logging
 import math
 import socket
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,7 +24,7 @@ from src.api.services.communication_domain import (
 )
 from src.api.services.crm_helpers import detect_media_type
 from src.config.config import MEDIA_DIR, Settings
-from src.db.database import Database
+from src.db.database import Database, with_retry_on_deadlock
 from src.db.models import Account, ChannelIdentity, CreatorMessage, Deal, SenderAccount
 from src.utils.url_security import is_allowed_destination
 
@@ -151,10 +151,13 @@ def _message_created_at(payload: dict[str, Any]) -> datetime | None:
     return None
 
 
+@with_retry_on_deadlock()
 async def process_inbound_event(
     db: Database | async_sessionmaker[AsyncSession],
     payload: dict[str, Any],
     settings: Settings,
+    *,
+    allow_outgoing: bool = False,
 ) -> None:
     session_factory = getattr(db, "async_session", db)
     payload = _normalize_inbound_payload(payload)
@@ -209,10 +212,12 @@ async def process_inbound_event(
             await session.commit()
         return
     direction = str(payload.get("direction") or "").lower()
-    if direction in {"out", "outgoing", "outbound"}:
+    outgoing = direction in {"out", "outgoing", "outbound"}
+    if outgoing and not allow_outgoing:
         return
     if not handle_clean or not external_message_id:
         return
+    message_created_at = _message_created_at(payload) or datetime.now(timezone.utc)
     media_url = None
     media_name = None
     media_type = None
@@ -277,6 +282,10 @@ async def process_inbound_event(
         media_url, media_name, media_type = await _save_webhook_media(
             remote_url, filename, settings
         )
+        if media_url is None:
+            logger.warning("Instagram attachment could not be saved")
+            if reply_text is None:
+                reply_text = "[Вложение не удалось загрузить]"
     async with session_factory() as session:
         account_result = await session.execute(
             select(Account)
@@ -333,6 +342,39 @@ async def process_inbound_event(
         )
         if (await session.execute(duplicate_stmt)).scalar_one_or_none() is not None:
             return
+        if outgoing and reply_text is not None:
+            duplicate_content_stmt = (
+                select(CreatorMessage)
+                .where(
+                    CreatorMessage.user_id == user_id,
+                    CreatorMessage.account_id == account.id,
+                    CreatorMessage.channel_type == "instagram",
+                    CreatorMessage.sender_type == "user",
+                    CreatorMessage.text == reply_text,
+                    CreatorMessage.created_at >= message_created_at - timedelta(minutes=15),
+                    CreatorMessage.created_at <= message_created_at + timedelta(minutes=15),
+                )
+                .order_by(CreatorMessage.created_at.desc())
+                .limit(1)
+            )
+            sender_matches = []
+            if sender is not None and sender.id is not None:
+                sender_matches.append(CreatorMessage.sender_account_id == sender.id)
+            if sender is not None and sender.legacy_account_id is not None:
+                sender_matches.append(
+                    CreatorMessage.sender_instagram_account_id == sender.legacy_account_id
+                )
+            if sender_matches:
+                duplicate_content_stmt = duplicate_content_stmt.where(or_(*sender_matches))
+            existing_message = (
+                await session.execute(duplicate_content_stmt)
+            ).scalar_one_or_none()
+            if existing_message is not None:
+                existing_message.external_message_id = str(external_message_id)
+                existing_message.delivery_status = "sent"
+                existing_message.is_read = True
+                await session.commit()
+                return
         deal = await session.scalar(
             select(Deal)
             .where(
@@ -396,12 +438,12 @@ async def process_inbound_event(
             user_id=user_id,
             account_id=account.id,
             deal_id=deal.id if deal is not None else None,
-            sender_type="creator",
+            sender_type="user" if outgoing else "creator",
             channel_type="instagram",
             channel_target=f"@{handle_clean}",
             external_message_id=str(external_message_id),
             text=reply_text,
-            is_read=False,
+            is_read=outgoing,
             thread_id=thread.id if thread is not None else None,
             sender_account_id=sender.id if sender is not None else None,
             sender_instagram_account_id=sender.legacy_account_id if sender is not None else None,
@@ -409,13 +451,13 @@ async def process_inbound_event(
             media_url=media_url,
             media_name=media_name,
             media_type=media_type,
-            created_at=_message_created_at(payload) or datetime.now(timezone.utc),
+            created_at=message_created_at,
         )
         session.add(message)
         await session.flush()
         if deal is not None:
             deal.last_contact_at = message.created_at
-            if deal.stage == 1:
+            if deal.stage == 1 and not outgoing:
                 deal.stage = 2
             if deal.communication_state == "no_channel" and channel is not None and channel.status == "active":
                 deal.communication_state = "active"

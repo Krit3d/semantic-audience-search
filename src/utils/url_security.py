@@ -20,4 +20,11 @@ def is_allowed_destination(url: str, allowed_hosts: object) -> bool:
         for item in allowed_hosts
         if isinstance(item, str) and item.strip()
     }
-    return hostname in configured
+    if hostname in configured:
+        return True
+    for pattern in configured:
+        if pattern.startswith("*.") and len(pattern) > 2:
+            suffix = pattern[1:]
+            if hostname.endswith(suffix) and hostname != suffix[1:]:
+                return True
+    return False

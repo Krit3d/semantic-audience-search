@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -14,6 +14,8 @@ from src.api.services.bridgit_client import BridgitAPIError, BridgitClient
 from src.api.services.bridgit_inbox import (
     extract_inbox_threads,
     extract_thread,
+    inbox_has_older,
+    inbox_oldest_cursor,
     inbox_thread_cursor,
     thread_incoming_events,
 )
@@ -56,7 +58,6 @@ class BridgitOutreachWorker:
             )
         self._batch_size = batch_size
         self._stop_event = asyncio.Event()
-        self._inbox_hashes: dict[str, str] = {}
         self._thread_cursors: dict[tuple[str, str], str] = {}
         self._client = BridgitClient(
             api_key=settings.bridgit_api_key or "",
@@ -89,11 +90,8 @@ class BridgitOutreachWorker:
         tasks = [
             asyncio.create_task(self._outbox_loop()),
             asyncio.create_task(self._stats_loop()),
+            asyncio.create_task(self._inbox_loop()),
         ]
-        if self._settings.bridgit_web_api_key and self._settings.bridgit_web_cookie:
-            tasks.append(asyncio.create_task(self._inbox_loop()))
-        else:
-            logger.warning("Bridgit web Direct is not configured; inbound sync is disabled")
         try:
             await self._stop_event.wait()
         finally:
@@ -315,35 +313,167 @@ class BridgitOutreachWorker:
 
     async def _sync_account_inbox(self, login: str) -> None:
         normalized_login = login.strip().lstrip("@").lower()
-        payload = await self._client.get_direct_web_inbox(normalized_login)
-        raw_hash = payload.get("hash")
-        inbox_hash = str(raw_hash) if isinstance(raw_hash, (str, int)) else ""
-        if inbox_hash and self._inbox_hashes.get(normalized_login) == inbox_hash:
-            return
-        threads = extract_inbox_threads(payload)
+        sources = (("primary", False), ("general", True), ("requests", None))
+        for source, general in sources:
+            try:
+                await self._sync_inbox_source(normalized_login, source, general)
+            except BridgitAPIError as exc:
+                logger.warning(
+                    "Bridgit inbox API error for account=%s folder=%s: %s",
+                    normalized_login,
+                    source,
+                    exc,
+                )
+
+    async def _get_full_thread(
+        self,
+        login: str,
+        thread_id: str,
+        fallback: dict[str, Any],
+    ) -> dict[str, Any]:
+        merged = fallback
+        cursor: Any | None = None
+        seen_cursors: set[str] = set()
+        for page in range(20):
+            payload = await self._client.get_direct_thread(
+                login,
+                thread_id,
+                oldest_cursor=cursor,
+            )
+            current = extract_thread(payload)
+            if current is None:
+                if page == 0:
+                    return fallback
+                break
+            current_items = current.get("items")
+            if page == 0:
+                merged = current
+                if isinstance(current_items, list):
+                    merged["items"] = list(current_items)
+            elif isinstance(current_items, list):
+                existing_items = merged.get("items")
+                if not isinstance(existing_items, list):
+                    existing_items = []
+                    merged["items"] = existing_items
+                merged["items"] = list(current_items) + existing_items
+            next_cursor = current.get("oldest_cursor")
+            valid_cursor = (
+                isinstance(next_cursor, (str, int, dict))
+                and not isinstance(next_cursor, bool)
+                and bool(next_cursor)
+            )
+            if current.get("has_older") is not True or not valid_cursor:
+                break
+            marker = repr(next_cursor)
+            if marker in seen_cursors:
+                logger.warning(
+                    "Bridgit thread pagination cursor repeated: account=%s thread=%s",
+                    login,
+                    thread_id,
+                )
+                break
+            seen_cursors.add(marker)
+            cursor = next_cursor
+        return merged
+
+    async def _thread_has_known_account(self, thread: dict[str, Any]) -> bool:
+        users = thread.get("users")
+        if not isinstance(users, list):
+            return True
+        usernames = sorted({
+            str(user.get("username")).strip().lstrip("@").lower()
+            for user in users
+            if isinstance(user, dict) and user.get("username")
+        })
+        if not usernames:
+            return True
+        names = usernames + [f"@{username}" for username in usernames]
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Account.id)
+                .where(or_(
+                    func.lower(Account.username).in_(usernames),
+                    func.lower(Account.username).in_(names),
+                ))
+                .limit(1)
+            )
+            return result.first() is not None
+
+    async def _sync_inbox_source(
+        self,
+        login: str,
+        source: str,
+        general: bool | None,
+    ) -> None:
+        page_cursor: Any | None = None
         saved_count = 0
-        for inbox_thread in threads:
-            raw_thread_id = inbox_thread.get("thread_id") or inbox_thread.get("id")
-            if not isinstance(raw_thread_id, (str, int)) or isinstance(raw_thread_id, bool):
-                continue
-            thread_id = str(raw_thread_id)
-            cursor = inbox_thread_cursor(inbox_thread)
-            cache_key = (normalized_login, thread_id)
-            if cursor is not None and self._thread_cursors.get(cache_key) == cursor:
-                continue
-            thread_payload = await self._client.get_direct_web_thread(normalized_login, thread_id)
-            thread = extract_thread(thread_payload)
-            if thread is not None:
-                events = thread_incoming_events(thread, normalized_login)
+        max_pages = 20
+        for page in range(max_pages):
+            if source == "requests":
+                payload = await self._client.get_direct_requests(login, oldest_cursor=page_cursor)
+            else:
+                payload = await self._client.get_direct_inbox(
+                    login,
+                    general=bool(general),
+                    oldest_cursor=page_cursor,
+                )
+            threads = extract_inbox_threads(payload)
+            for inbox_thread in threads:
+                raw_thread_id = inbox_thread.get("thread_id") or inbox_thread.get("id")
+                if not isinstance(raw_thread_id, (str, int)) or isinstance(raw_thread_id, bool):
+                    continue
+                thread_id = str(raw_thread_id)
+                cursor = inbox_thread_cursor(inbox_thread)
+                cache_key = (login, thread_id)
+                if cursor is not None and self._thread_cursors.get(cache_key) == cursor:
+                    continue
+                thread = inbox_thread
+                needs_history = (
+                    cache_key not in self._thread_cursors
+                    and inbox_thread.get("has_older") is True
+                )
+                if needs_history or not isinstance(thread.get("items"), list):
+                    if await self._thread_has_known_account(inbox_thread):
+                        try:
+                            thread = await self._get_full_thread(login, thread_id, inbox_thread)
+                        except BridgitAPIError as exc:
+                            logger.warning(
+                                "Bridgit full thread unavailable; using inbox items: account=%s folder=%s thread=%s: %s",
+                                login,
+                                source,
+                                thread_id,
+                                exc,
+                            )
+                            thread = inbox_thread
+                events = thread_incoming_events(thread, login)
                 for event in events:
-                    await process_inbound_event(self._session_factory, event, self._settings)
+                    await process_inbound_event(
+                        self._session_factory,
+                        event,
+                        self._settings,
+                        allow_outgoing=True,
+                    )
                     saved_count += 1
-            if cursor is not None:
-                self._thread_cursors[cache_key] = cursor
-        if inbox_hash:
-            self._inbox_hashes[normalized_login] = inbox_hash
+                if cursor is not None:
+                    self._thread_cursors[cache_key] = cursor
+            next_cursor = inbox_oldest_cursor(payload)
+            if not inbox_has_older(payload) or next_cursor is None:
+                break
+            if next_cursor == page_cursor:
+                logger.warning(
+                    "Bridgit inbox pagination cursor repeated: account=%s folder=%s",
+                    login,
+                    source,
+                )
+                break
+            page_cursor = next_cursor
         if saved_count:
-            logger.info("Bridgit inbox synced: account=%s new_events=%s", normalized_login, saved_count)
+            logger.info(
+                "Bridgit inbox synced: account=%s folder=%s new_events=%s",
+                login,
+                source,
+                saved_count,
+            )
 
     async def _stats_loop(self) -> None:
         interval = max(self._poll_interval * 2, MIN_STATS_INTERVAL_S)

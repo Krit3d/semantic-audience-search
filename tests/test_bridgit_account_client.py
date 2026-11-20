@@ -167,6 +167,7 @@ async def test_get_timeout_exhaustion_returns_safe_timeout_error() -> None:
     [
         ({"status": "error", "error_code": 200, "result": "already1"}, "already1", None),
         ({"status": "error", "error_code": 200, "result": "already2"}, "already2", None),
+        ({"status": "error", "error_code": 200, "message": "unknown_error", "result": [], "explain": "already2"}, "already2", None),
         ({"status": "error", "error_code": 5, "message": "missed_params", "explain": "country"}, None, "country"),
     ],
 )
@@ -192,7 +193,31 @@ async def test_http_400_preserves_bridgit_validation_details() -> None:
     with pytest.raises(BridgitAPIError) as error:
         await client.remove_account("invalid")
     assert error.value.field == "login"
+    assert error.value.provider_message == "missed_params"
+    assert error.value.provider_explain == "login"
     assert error.value.status_code == 502
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_response_logging_preserves_diagnostics_without_credentials(caplog: pytest.LogCaptureFixture) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={
+            "status": "error",
+            "error_code": 200,
+            "message": "unknown_error",
+            "result": [],
+            "explain": "already2",
+        })
+
+    caplog.set_level("INFO", logger="src.api.services.bridgit_client")
+    client = make_client(handler)
+    with pytest.raises(BridgitAPIError) as error:
+        await client.update_account("creator", "private-password", "123456")
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("error_code=200" in message and "message=unknown_error" in message and "explain=already2" in message for message in messages)
+    assert all("private-password" not in message and "123456" not in message and "secret-api-key" not in message for message in messages)
+    assert error.value.provider_message == "unknown_error"
     await client.aclose()
 
 

@@ -10,7 +10,7 @@ from fastapi import BackgroundTasks, HTTPException, UploadFile
 from starlette.datastructures import Headers
 from starlette.requests import Request
 
-from src.api.main import app
+from src.api.main import app, get_media
 from src.api.routers.crm import creators, media, webhooks
 from src.api.routers.search import authorize_contact_results, has_unlimited_author_results, search_content
 from src.api.schemas import SearchRequest
@@ -104,8 +104,11 @@ def test_jwt_rejects_missing_or_non_numeric_claims(payload):
 
 
 def test_destination_allowlisting_is_exact_and_rejects_credentials():
-    hosts = ["media.example.invalid"]
+    hosts = ["media.example.invalid", "*.cdninstagram.com"]
     assert is_allowed_destination("https://media.example.invalid/upload", hosts)
+    assert is_allowed_destination("https://scontent-ham3-1.cdninstagram.com/image.jpg", hosts)
+    assert not is_allowed_destination("https://cdninstagram.com/image.jpg", hosts)
+    assert not is_allowed_destination("https://evilcdninstagram.com/image.jpg", hosts)
     assert not is_allowed_destination("https://evil.example.invalid/upload", hosts)
     assert not is_allowed_destination("https://user@media.example.invalid/upload", hosts)
 
@@ -163,6 +166,43 @@ async def test_media_bridge_get_rejects_path_traversal(monkeypatch, tmp_path):
         assert exc.value.status_code == 404
     finally:
         outside_file.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_api_media_proxy_returns_content_after_client_closes(monkeypatch):
+    class Response:
+        status_code = 200
+        content = b"synthetic-image"
+        headers = {"content-type": "image/png"}
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, *_args, **_kwargs):
+            return Response()
+
+    monkeypatch.setattr("src.api.main.httpx.AsyncClient", Client)
+    request = make_request()
+    request.scope["app"] = SimpleNamespace(
+        state=SimpleNamespace(
+            settings=SimpleNamespace(media_bridge_url="https://bridge.example.invalid", media_bridge_secret=None)
+        )
+    )
+
+    response = await get_media("asset.png", request)
+
+    assert response.body == b"synthetic-image"
+    assert response.media_type == "image/png"
 
 
 @pytest.mark.asyncio

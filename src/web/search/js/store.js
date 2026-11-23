@@ -73,6 +73,26 @@ const PERSISTED_FIELDS = [
 
 const SEARCH_HISTORY_LIMIT = 12;
 
+const SEARCH_FILTER_DEFAULTS = {
+  selectedCountries: [],
+  selectedGender: "both",
+  isGenderManuallySet: false,
+  isCountryManuallySet: false,
+  selectedLanguages: [],
+  minFollowers: null,
+  maxFollowers: null,
+  minErr: null,
+  platformFilter: "all",
+  sortFilter: "relevance",
+  reachFilter: "all",
+  authorType: "expert",
+  matchTypeFilter: "all",
+  selectedTone: "all",
+  selectedHormones: [],
+  stopTopicsInput: "",
+};
+const SEARCH_FILTER_FIELDS = Object.keys(SEARCH_FILTER_DEFAULTS);
+
 function normalizeCountryCode(value) {
   return String(value || "").trim().toUpperCase();
 }
@@ -264,6 +284,32 @@ export class AppStore {
     }
   }
 
+  captureSearchFilters() {
+    const filters = {};
+    for (const field of SEARCH_FILTER_FIELDS) {
+      const value = this[field];
+      filters[field] = Array.isArray(value) ? [...value] : value;
+    }
+    return filters;
+  }
+
+  syncActiveSearchFilters() {
+    if (!this.activeSearchId) return;
+    const entry = this.searchHistory.find((item) => item.id === this.activeSearchId);
+    if (!entry) return;
+    entry.filters = this.captureSearchFilters();
+    this.searchHistory = [...this.searchHistory];
+  }
+
+  restoreSearchFilters(filters) {
+    const saved = filters && typeof filters === "object" ? filters : {};
+    for (const field of SEARCH_FILTER_FIELDS) {
+      const fallback = SEARCH_FILTER_DEFAULTS[field];
+      const value = saved[field] === undefined ? fallback : saved[field];
+      this[field] = Array.isArray(fallback) ? (Array.isArray(value) ? [...value] : []) : value;
+    }
+  }
+
   rememberSearch({ query, results, metadata, searchMode, targetAudienceDescription }) {
     const id = globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
       ? globalThis.crypto.randomUUID()
@@ -275,6 +321,7 @@ export class AppStore {
       metadata: metadata || null,
       searchMode: searchMode === "similar" ? "similar" : "direct",
       targetAudienceDescription: targetAudienceDescription || "",
+      filters: this.captureSearchFilters(),
       colorIndex: this.searchHistory.length % 8,
       createdAt: Date.now(),
     };
@@ -285,6 +332,7 @@ export class AppStore {
   selectSearch(id) {
     const entry = this.searchHistory.find((item) => item.id === id);
     if (!entry) return false;
+    this.syncActiveSearchFilters();
     this.activeSearchId = entry.id;
     this.searchResults = entry.results;
     this.queryMetadata = entry.metadata || null;
@@ -294,10 +342,7 @@ export class AppStore {
     if (this.searchMode === "direct") this.brandDescription = entry.query;
     this.currentStep = 3;
     this.isAudienceConfirmed = true;
-    this.platformFilter = "all";
-    this.reachFilter = "all";
-    this.sortFilter = "relevance";
-    this.matchTypeFilter = "all";
+    this.restoreSearchFilters(entry.filters);
     return true;
   }
 
@@ -473,6 +518,7 @@ export class AppStore {
   }
 
   resetAudienceState() {
+    this.syncActiveSearchFilters();
     this.currentStep = 1;
     this.isAudienceConfirmed = false;
     this.targetAudienceDescription = "";

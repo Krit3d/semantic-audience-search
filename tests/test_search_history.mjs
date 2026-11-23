@@ -123,6 +123,75 @@ test("показываются пять запросов, остальные в 
 });
 
 
+test("каждый запрос восстанавливает свои фильтры, включая последние изменения перед переключением", () => {
+  const store = new AppStore();
+  const firstFilters = {
+    selectedCountries: ["RU", "DE"],
+    selectedGender: "female",
+    isGenderManuallySet: true,
+    isCountryManuallySet: true,
+    selectedLanguages: ["ru"],
+    minFollowers: 1000,
+    maxFollowers: 50000,
+    minErr: 2.5,
+    platformFilter: "telegram",
+    sortFilter: "followers",
+    reachFilter: "micro",
+    authorType: "blogger",
+    matchTypeFilter: "exact",
+    selectedTone: "expert",
+    selectedHormones: ["adrenaline"],
+    stopTopicsInput: "политика, новости",
+  };
+  Object.assign(store, firstFilters);
+  store.rememberSearch({ query: "Первый запрос", results: [{ id: 1 }], searchMode: "direct" });
+  const firstId = store.activeSearchId;
+
+  Object.assign(store, {
+    selectedCountries: ["US"],
+    selectedGender: "male",
+    selectedLanguages: ["en"],
+    minFollowers: 2000,
+    maxFollowers: 60000,
+    minErr: 4,
+    platformFilter: "instagram",
+    sortFilter: "err",
+    reachFilter: "macro",
+    authorType: "brand",
+    matchTypeFilter: "semantic",
+    selectedTone: "friendly",
+    selectedHormones: ["oxytocin", "serotonin"],
+    stopTopicsInput: "реклама",
+  });
+  store.rememberSearch({ query: "Второй запрос", results: [{ id: 2 }], searchMode: "direct" });
+  const secondId = store.activeSearchId;
+
+  store.maxFollowers = 90000;
+  store.toggleLanguage("de");
+  store.selectSearch(firstId);
+
+  assert.deepEqual(store.captureSearchFilters(), firstFilters);
+
+  store.selectSearch(secondId);
+  assert.equal(store.maxFollowers, 90000);
+  assert.deepEqual(store.selectedLanguages, ["en", "de"]);
+  assert.equal(store.platformFilter, "instagram");
+  assert.equal(store.sortFilter, "err");
+  assert.equal(store.reachFilter, "macro");
+  assert.equal(store.matchTypeFilter, "semantic");
+  assert.equal(store.selectedTone, "friendly");
+  assert.deepEqual(store.selectedHormones, ["oxytocin", "serotonin"]);
+  assert.equal(store.stopTopicsInput, "реклама");
+
+  store.persistSession();
+  const restored = new AppStore();
+  assert.equal(restored.activeSearchId, secondId);
+  assert.equal(restored.maxFollowers, 90000);
+  assert.deepEqual(restored.selectedLanguages, ["en", "de"]);
+  restored.selectSearch(firstId);
+  assert.deepEqual(restored.captureSearchFilters(), firstFilters);
+});
+
 test("сброс к бренду сохраняет прежние запросы для показа на первом шаге", () => {
   const store = new AppStore();
   store.brandDescription = "Натуральная косметика";

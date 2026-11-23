@@ -112,6 +112,7 @@ let progressTimer = null;
 let progressStep = 0;
 let lastSimilarIds = [];
 let isSearchHistoryOpen = false;
+let newSearchDraft = "";
 
 const TEXTAREA_MIN_HEIGHT = 80;
 const TEXTAREA_MAX_HEIGHT = 240;
@@ -349,32 +350,36 @@ function buildFilterBar() {
         </select>
         <input type="text" class="stop-topics-input" data-filter="stop-topics" placeholder="Исключить темы...">
       </div>
-      <div class="filter-row filter-row-bottom">
-        <div class="search-controls">
-          <button class="btn-secondary-ai" data-action="reset-audience">↺ Сбросить к бренду</button>
-        </div>
-      </div>
     </div>`;
 }
 
 function buildSearchTab() {
   const container = document.createElement("div");
   const isStepOne = store.currentStep === 1;
-  const brandValue = store.brandDescription || store.searchQuery;
+  const isResultsStep = store.currentStep === 3;
+  const isDraftStep = isStepOne || isResultsStep;
+  const brandValue = isResultsStep ? newSearchDraft : (store.brandDescription || store.searchQuery);
   const audienceValue = store.targetAudienceDescription || store.searchQuery;
   const analyzeLabel = store.isAnalyzingBrand ? "Анализ ЦА..." : "Определить ЦА";
+  const searchLabel = isResultsStep ? "Новый поиск" : "AI-подбор авторов";
+  const searchPlaceholder = isResultsStep
+    ? "Опишите другой бренд или продукт…"
+    : "Например: натуральная косметика для чувствительной кожи, продаёмся на Wildberries. Нужны авторы, которые реально говорят про уход и составы.";
   const showInlineSearchHistory = isStepOne && store.searchHistory.length > 0;
   const isHistoryPanelOpen = showInlineSearchHistory || (!isStepOne && isSearchHistoryOpen);
+  const activeSearch = store.searchHistory.find((entry) => entry.id === store.activeSearchId);
+  const currentQuery = (activeSearch && activeSearch.query) || store.brandDescription || store.searchQuery;
+  const currentAudience = (activeSearch && activeSearch.targetAudienceDescription) || store.targetAudienceDescription || store.searchQuery || currentQuery;
 
-  const cardInner = isStepOne
+  const cardInner = isDraftStep
     ? `
       <div class="search-top">
         <div class="search-label">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#6366f1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 13.8 9 20 10.8 13.8 12.6 12 19 10.2 12.6 4 10.8 10.2 9z"></path></svg>
-          <span class="search-label-text">AI-подбор авторов</span>
+          <span class="search-label-text">${searchLabel}</span>
         </div>
       </div>
-      <textarea class="search-textarea" data-search-input placeholder="Например: натуральная косметика для чувствительной кожи, продаёмся на Wildberries. Нужны авторы, которые реально говорят про уход и составы.">${escapeText(brandValue)}</textarea>`
+      <textarea class="search-textarea" data-search-input placeholder="${searchPlaceholder}">${escapeText(brandValue)}</textarea>`
     : `
       <div class="search-top">
         <div class="search-label">
@@ -401,7 +406,7 @@ function buildSearchTab() {
       <span>История поиска</span>
       ${store.searchHistory.length > 0 ? `<span class="btn-search-history-count">${store.searchHistory.length}</span>` : ""}
     </button>`;
-  const primaryAction = isStepOne
+  const primaryAction = isDraftStep
     ? `<button class="btn-cta" data-action="analyze-brand"${store.isAnalyzingBrand ? " disabled" : ""}>
       <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"></path></svg>
       <span>${analyzeLabel}</span>
@@ -412,6 +417,30 @@ function buildSearchTab() {
       <span>Найти авторов</span>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"></path></svg>
     </button>`;
+  const currentResultsPanel = isResultsStep ? `
+    <section class="current-search-panel" aria-labelledby="current-search-title">
+      <div class="current-search-heading">
+        <span class="current-search-label">Текущие результаты</span>
+        <h2 class="current-search-query" id="current-search-title">${escapeText(currentQuery)}</h2>
+      </div>
+      <details class="current-search-details">
+        <summary class="current-search-details-toggle">
+          <span>Исходный запрос и промпт ЦА</span>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </summary>
+        <div class="current-search-texts">
+          <div class="current-search-text-block">
+            <h3>Исходный запрос</h3>
+            <p>${escapeText(currentQuery)}</p>
+          </div>
+          <div class="current-search-text-block">
+            <h3>Промпт для ЦА</h3>
+            <p>${escapeText(currentAudience)}</p>
+          </div>
+        </div>
+      </details>
+      <div class="current-search-filters">${buildFilterBar()}</div>
+    </section>` : "";
 
   container.innerHTML = `
     <div class="search-card">
@@ -423,6 +452,7 @@ function buildSearchTab() {
     </div>
     <div data-progress></div>
     <div id="search-history-panel" data-metadata${isHistoryPanelOpen ? "" : " hidden"}></div>
+    ${currentResultsPanel}
     <div class="results" data-results></div>`;
   return container;
 }
@@ -580,9 +610,13 @@ function render() {
       }
     });
     brandInput.addEventListener("input", () => {
-      store.brandDescription = brandInput.value;
-      if (store.precomputedPlan && brandInput.value.trim() !== store.searchQuery.trim()) {
-        store.precomputedPlan = null;
+      if (store.currentStep === 3) {
+        newSearchDraft = brandInput.value;
+      } else {
+        store.brandDescription = brandInput.value;
+        if (store.precomputedPlan && brandInput.value.trim() !== store.searchQuery.trim()) {
+          store.precomputedPlan = null;
+        }
       }
       autoResizeTextarea(brandInput);
     });
@@ -839,7 +873,8 @@ async function runSearch() {
     });
     clearProgress();
     store.currentStep = 3;
-    renderResults();
+    newSearchDraft = "";
+    render();
     if (store.searchResults.length === 0) {
       showToast("Ничего не найдено, попробуйте изменить запрос", "error");
     } else {
@@ -878,6 +913,7 @@ async function runSimilarSearch(ids) {
       searchMode: store.searchMode,
     });
     clearProgress();
+    newSearchDraft = "";
     render();
     if (store.searchResults.length === 0) {
       showToast("Похожие авторы не найдены, попробуйте других", "error");
@@ -977,11 +1013,7 @@ async function analyzeBrandAction() {
     showToast("Опишите бренд для анализа", "error");
     return;
   }
-  store.brandDescription = text;
-  store.searchResults = [];
-  store.queryMetadata = null;
-  store.searchMode = "direct";
-  store.activeSearchId = null;
+  if (store.currentStep !== 3) store.brandDescription = text;
   store.isAnalyzingBrand = true;
   render();
   try {
@@ -989,9 +1021,12 @@ async function analyzeBrandAction() {
       brand_description: text,
       stop_topics: store.stopTopicsInput ? store.stopTopicsInput.split(",").map((s) => s.trim()).filter(Boolean) : [],
     });
+    store.resetAudienceState();
+    store.brandDescription = text;
+    store.searchQuery = text;
     store.applyBrandAnalysis(data);
     store.isAnalyzingBrand = false;
-    store.currentStep = 2;
+    newSearchDraft = "";
     render();
     syncInferredFilters();
     showToast("Целевая аудитория определена");
@@ -1003,16 +1038,6 @@ async function analyzeBrandAction() {
     }
     showToast(err.message || "Ошибка анализа ЦА", "error");
   }
-}
-
-function resetAudience() {
-  isSearchHistoryOpen = false;
-  store.resetAudienceState();
-  store.clearSession();
-  store.persistSession();
-  render();
-  refreshLanguageDropdown();
-  refreshCountryDropdown();
 }
 
 app.addEventListener("click", (e) => {
@@ -1036,10 +1061,9 @@ app.addEventListener("click", (e) => {
     if (panel) panel.hidden = !isSearchHistoryOpen;
     target.classList.toggle("active", isSearchHistoryOpen);
     target.setAttribute("aria-expanded", String(isSearchHistoryOpen));
-  } else if (action === "reset-audience") {
-    resetAudience();
   } else if (action === "select-search") {
     isSearchHistoryOpen = false;
+    newSearchDraft = "";
     if (store.selectSearch(target.dataset.searchId)) render();
   } else if (action === "match-type") {
     store.matchTypeFilter = target.dataset.matchType || "all";

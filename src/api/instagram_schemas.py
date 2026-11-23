@@ -9,7 +9,7 @@ class InstagramAccountCreateRequest(BaseModel):
     login: str = Field(strict=True, min_length=1, max_length=254)
     password: str = Field(strict=True, min_length=1, max_length=1024)
     country: str | None = Field(default=None, strict=True, min_length=2, max_length=2)
-    two_factor: str = Field(strict=True, min_length=1, max_length=64)
+    two_factor: str | None = Field(default=None, strict=True, min_length=1, max_length=64)
     brand_id: int | None = Field(default=None, strict=True, gt=0)
 
     @field_validator("login")
@@ -34,7 +34,9 @@ class InstagramAccountCreateRequest(BaseModel):
 
     @field_validator("two_factor")
     @classmethod
-    def normalize_two_factor(cls, value: str) -> str:
+    def normalize_two_factor(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = value.strip()
         if not normalized:
             raise ValueError("two_factor must not be empty")

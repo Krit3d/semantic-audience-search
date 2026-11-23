@@ -69,17 +69,15 @@ describe('InstagramAccounts', () => {
     expect(await screen.findByText('Instagram-аккаунтов пока нет')).toBeInTheDocument();
   });
 
-  it('requires a backup code and submits add form without exposing secrets', async () => {
+  it('accepts an optional backup code and submits add form without exposing secrets', async () => {
     mockedApi.addInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
     const user = userEvent.setup();
     render(<InstagramAccounts />);
     await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
     await user.type(screen.getByLabelText('Логин Instagram (юзернейм) *'), 'creator');
     await user.type(screen.getByLabelText('Пароль *'), 'private-password');
-    const backupCode = screen.getByLabelText('Резервный код 2FA *');
-    expect(backupCode).toBeRequired();
-    expect(screen.getByText(/Без резервного кода добавить аккаунт нельзя/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Добавить' })).toBeDisabled();
+    const backupCode = screen.getByLabelText('Резервный код 2FA (если включена)');
+    expect(backupCode).not.toBeRequired();
     await user.type(backupCode, '123456');
     await user.click(screen.getByRole('button', { name: 'Добавить' }));
     await waitFor(() => expect(mockedApi.addInstagramAccount).toHaveBeenCalledWith({ login: 'creator', password: 'private-password', country: 'us', two_factor: '123456' }));
@@ -87,11 +85,23 @@ describe('InstagramAccounts', () => {
     expect(await screen.findByText('Проверка...')).toBeInTheDocument();
   });
 
+  it('adds an account without 2FA and omits the empty code', async () => {
+    mockedApi.addInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
+    const user = userEvent.setup();
+    render(<InstagramAccounts />);
+    await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
+    await user.type(screen.getByLabelText('Логин Instagram (юзернейм) *'), 'creator');
+    await user.type(screen.getByLabelText('Пароль *'), 'private-password');
+    expect(screen.getByRole('button', { name: 'Добавить' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Добавить' }));
+    await waitFor(() => expect(mockedApi.addInstagramAccount).toHaveBeenCalledWith({ login: 'creator', password: 'private-password', country: 'us' }));
+  });
+
   it('opens the backup code video instruction', async () => {
     const user = userEvent.setup();
     render(<InstagramAccounts />);
     await user.click(await screen.findByRole('button', { name: 'Добавить аккаунт' }));
-    expect(screen.getByText('Можно выбрать страну входа, например, ту же, что у вашего VPN. Если нужной страны нет — выберите Беларусь')).toBeInTheDocument();
+    expect(screen.getByText('Выберите страну привычного для аккаунта подключения. Не меняйте её между попытками входа')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Где взять резервный код?' }));
     const video = screen.getByLabelText('Инструкция: где взять резервный код Instagram');
@@ -127,26 +137,25 @@ describe('InstagramAccounts', () => {
     await waitFor(() => expect(mockedApi.confirmInstagramAccount).toHaveBeenCalledWith(7, { two_factor: '123456' }));
   });
 
-  it('requires a new password and fresh backup code after bad_password', async () => {
-    mockedApi.getInstagramAccounts.mockResolvedValue([account({ status: 'bad_password', action_required: 'password_and_two_factor' })]);
+  it('retries bad_password with a password and optional backup code', async () => {
+    mockedApi.getInstagramAccounts.mockResolvedValue([account({ status: 'bad_password', action_required: 'password' })]);
     mockedApi.confirmInstagramAccount.mockResolvedValue(account({ status: 'in_queue' }));
     const user = userEvent.setup();
     render(<InstagramAccounts />);
 
-    expect(await screen.findByText('Введите пароль и новый резервный код 2FA')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Ввести пароль и код' }));
-    const password = screen.getByLabelText('Новый пароль *');
-    const backupCode = screen.getByLabelText(/2FA/);
+    expect(await screen.findByText('Instagram отклонил вход. Введите пароль ещё раз; если он верный, смените его в Instagram и повторите')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Повторить вход' }));
+    const password = screen.getByLabelText('Пароль *');
+    const backupCode = screen.getByLabelText('Резервный код 2FA (если включена)');
     expect(password).toBeRequired();
-    expect(backupCode).toBeRequired();
+    expect(backupCode).not.toBeRequired();
     expect(screen.getByRole('button', { name: 'Подтвердить' })).toBeDisabled();
-    await user.type(password, 'new-private-password');
-    await user.type(backupCode, ' 654321 ');
+    await user.type(password, 'private-password');
+    expect(screen.getByRole('button', { name: 'Подтвердить' })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: 'Подтвердить' }));
 
     await waitFor(() => expect(mockedApi.confirmInstagramAccount).toHaveBeenCalledWith(7, {
-      password: 'new-private-password',
-      two_factor: '654321',
+      password: 'private-password',
     }));
     expect(mockedApi.resetInstagramAccount).not.toHaveBeenCalled();
     expect(screen.queryByText('bad_password')).not.toBeInTheDocument();

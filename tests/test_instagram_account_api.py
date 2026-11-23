@@ -99,6 +99,19 @@ async def test_add_account_passes_valid_payload_to_service() -> None:
 
 
 @pytest.mark.asyncio
+async def test_add_account_without_two_factor_passes_none_to_service() -> None:
+    service = FakeInstagramService()
+    transport = httpx.ASGITransport(app=make_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/crm/instagram-accounts",
+            json={"login": "creator", "password": "private", "country": "de"},
+        )
+    assert response.status_code == 201
+    assert service.calls[0] == (11, "creator", "private", "de", None, None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("payload", "field"),
     [
@@ -107,8 +120,6 @@ async def test_add_account_passes_valid_payload_to_service() -> None:
         ({"login": "creator", "password": "private", "country": "de", "two_factor": "123456", "unknown": True}, "unknown"),
         ({"login": "creator", "password": 42, "two_factor": "123456"}, "password"),
         ({"login": "   ", "password": "private", "two_factor": "123456"}, "login"),
-        ({"login": "creator", "password": "private"}, "two_factor"),
-        ({"login": "creator", "password": "private", "two_factor": None}, "two_factor"),
         ({"login": "creator", "password": "private", "two_factor": ""}, "two_factor"),
         ({"login": "creator", "password": "private", "two_factor": "   "}, "two_factor"),
     ],
@@ -175,29 +186,19 @@ async def test_confirm_trims_backup_code() -> None:
     assert service.calls[-1] == (11, 7, None, "123456")
 
 
-@pytest.mark.parametrize(
-    ("password", "two_factor", "field"),
-    [
-        (None, "123456", "password"),
-        ("new-password", None, "two_factor"),
-        ("new-password", "   ", "two_factor"),
-    ],
-)
-def test_bad_password_confirmation_requires_complete_credentials(
-    password: str | None,
-    two_factor: str | None,
-    field: str,
-) -> None:
+@pytest.mark.parametrize("two_factor", [None, "123456"])
+def test_bad_password_confirmation_requires_password(two_factor: str | None) -> None:
     item = UserInstagramAccount(status="bad_password")
     with pytest.raises(InstagramAccountServiceError) as error:
-        InstagramAccountService._validate_confirmation(item, password, two_factor)
+        InstagramAccountService._validate_confirmation(item, None, two_factor)
     assert error.value.status_code == 400
-    assert error.value.field == field
+    assert error.value.field == "password"
 
 
-def test_bad_password_confirmation_accepts_password_and_backup_code() -> None:
+@pytest.mark.parametrize("two_factor", [None, "123456"])
+def test_bad_password_confirmation_accepts_password_with_optional_backup_code(two_factor: str | None) -> None:
     item = UserInstagramAccount(status="bad_password")
-    InstagramAccountService._validate_confirmation(item, "new-password", "123456")
+    InstagramAccountService._validate_confirmation(item, "new-password", two_factor)
 
 
 @pytest.mark.parametrize(
@@ -205,7 +206,8 @@ def test_bad_password_confirmation_accepts_password_and_backup_code() -> None:
     [
         (BridgitAPIError("hidden", result="already1"), 409, "already1", "Этот профиль уже добавлен вами"),
         (BridgitAPIError("hidden", result="already2"), 409, "already2", "Этот профиль уже используется другой командой"),
-        (BridgitAPIError("hidden", result="bad_password"), 502, "bridgit_error", "Не удалось выполнить запрос к Bridgit"),
+        (BridgitAPIError("hidden", result="bad_password"), 400, "bad_password", "Instagram отклонил вход. Проверьте пароль; если он верный, смените его в Instagram и повторите"),
+        (BridgitAPIError("hidden", provider_message="Payment_Required"), 502, "bridgit_payment_required", "Bridgit отклонил API-ключ: Payment Required. Обратитесь в поддержку"),
         (BridgitAPIError("hidden", field="country"), 400, "missed_params", "Не заполнен параметр: country"),
         (BridgitAPIError("hidden", status_code=504), 504, "bridgit_timeout", "Bridgit не ответил вовремя"),
         (BridgitAPIError("secret"), 502, "bridgit_error", "Не удалось выполнить запрос к Bridgit"),

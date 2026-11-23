@@ -20,7 +20,7 @@ from src.db.models import Brand, SenderAccount, User, UserInstagramAccount
 logger = logging.getLogger(__name__)
 
 _ACTION_BY_STATUS = {
-    "bad_password": "password_and_two_factor",
+    "bad_password": "password",
     "rate_limit_error": "instagram_notification",
     "not_logged_in": "two_factor",
     "not_logged_in_bad": "two_factor",
@@ -76,21 +76,12 @@ class InstagramAccountService:
         password: str | None,
         two_factor: str | None,
     ) -> None:
-        if account.status != "bad_password":
-            return
-        if password is None:
+        if account.status == "bad_password" and password is None:
             raise InstagramAccountServiceError(
                 400,
                 "password_required",
-                "После ошибки входа введите пароль и новый резервный код",
+                "Введите пароль. Резервный код нужен только если в Instagram включена 2FA",
                 "password",
-            )
-        if two_factor is None or not two_factor.strip():
-            raise InstagramAccountServiceError(
-                400,
-                "two_factor_required",
-                "После ошибки входа введите пароль и новый резервный код",
-                "two_factor",
             )
 
     @staticmethod
@@ -117,6 +108,18 @@ class InstagramAccountService:
             return InstagramAccountServiceError(409, "already1", "Этот профиль уже добавлен вами", "login")
         if error.result == "already2":
             return InstagramAccountServiceError(409, "already2", "Этот профиль уже используется другой командой", "login")
+        if error.result == "bad_password" or error.provider_message == "bad_password":
+            return InstagramAccountServiceError(
+                400,
+                "bad_password",
+                "Instagram отклонил вход. Проверьте пароль; если он верный, смените его в Instagram и повторите",
+            )
+        if error.provider_message == "Payment_Required":
+            return InstagramAccountServiceError(
+                502,
+                "bridgit_payment_required",
+                "Bridgit отклонил API-ключ: Payment Required. Обратитесь в поддержку",
+            )
         if error.field is not None:
             return InstagramAccountServiceError(400, "missed_params", f"Не заполнен параметр: {error.field}", error.field)
         if error.status_code == 504:

@@ -23,7 +23,7 @@ from src.db.models import Brand, SenderAccount, UserInstagramAccount
 logger = logging.getLogger(__name__)
 
 _ACTION_BY_STATUS = {
-    "bad_password": "password_and_two_factor",
+    "bad_password": "password",
     "rate_limit_error": "instagram_notification",
     "not_logged_in": "two_factor",
     "not_logged_in_bad": "two_factor",

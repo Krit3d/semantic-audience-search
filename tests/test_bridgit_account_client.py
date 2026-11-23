@@ -60,6 +60,18 @@ async def test_add_account_uses_post_body_without_url_secrets() -> None:
 
 
 @pytest.mark.asyncio
+async def test_add_account_without_two_factor_omits_optional_parameter() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.content == b"api_key=secret-api-key&login=creator&password=private-password&country=de"
+        return httpx.Response(200, json={"status": "success", "result": "in_queue"})
+
+    client = make_client(handler)
+    result = await client.add_account("creator", "private-password", None, "de")
+    assert result["result"] == "in_queue"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_update_and_remove_use_expected_methods() -> None:
     requests: list[httpx.Request] = []
 

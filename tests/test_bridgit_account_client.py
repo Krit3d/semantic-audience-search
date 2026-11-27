@@ -1,5 +1,6 @@
 import base64
 import json
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -67,6 +68,24 @@ async def test_add_account_without_two_factor_omits_optional_parameter() -> None
 
     client = make_client(handler)
     result = await client.add_account("creator", "private-password", None, "de")
+    assert result["result"] == "in_queue"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_add_account_preserves_special_password_characters() -> None:
+    password = "  p@ss +&=%/пароль🔐  "
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+        form = parse_qs(request.content.decode("ascii"), keep_blank_values=True, strict_parsing=True)
+        assert form["password"] == [password]
+        assert form["country"] == ["by"]
+        assert "two_factor" not in form
+        return httpx.Response(200, json={"status": "success", "result": "in_queue"})
+
+    client = make_client(handler)
+    result = await client.add_account("kritsprog", password, None, "by")
     assert result["result"] == "in_queue"
     await client.aclose()
 

@@ -34,6 +34,8 @@ export interface CreatorRecord {
   phone?: string | null;
   telegram_commercial?: string | null;
   telegram_personal?: string | null;
+  telegram_verified_target?: string | null;
+  telegram_verified_contacts?: Array<{ telegram_id: string; username: string; role: string; status: string }> | null;
   instagram?: string | null;
   whatsapp?: string | null;
 }
@@ -606,6 +608,33 @@ export interface InstagramAccountDeleteResult {
   was_last_account: boolean;
 }
 
+export interface TelegramAccountItem {
+  id: number;
+  phone: string;
+  login: string;
+  username: string | null;
+  brand_id: number | null;
+  status: 'awaiting_code' | 'awaiting_password' | 'ok' | 'error';
+  action_required: 'code' | 'password' | null;
+  platform: 'telegram';
+  provider: 'telethon';
+  rotation_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TelegramAccountPayload {
+  phone: string;
+  brand_id?: number;
+}
+
+export interface TelegramAccountDeleteResult {
+  status: string;
+  id: number;
+  login: string;
+  was_last_account: boolean;
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly field?: string | null) {
     super(message);
@@ -992,6 +1021,22 @@ export const api = {
   async deleteInstagramAccount(accountId: number, brandId?: number): Promise<InstagramAccountDeleteResult> {
     const path = brandId ? `/brands/${brandId}/accounts/${accountId}` : `/instagram-accounts/${accountId}`;
     return request<InstagramAccountDeleteResult>(path, { method: 'DELETE' });
+  },
+
+  async getTelegramAccounts(): Promise<TelegramAccountItem[]> {
+    return request<TelegramAccountItem[]>('/telegram-accounts');
+  },
+
+  async addTelegramAccount(payload: TelegramAccountPayload): Promise<TelegramAccountItem> {
+    return request<TelegramAccountItem>('/telegram-accounts', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async confirmTelegramAccount(accountId: number, payload: { code?: string; password?: string }): Promise<TelegramAccountItem> {
+    return request<TelegramAccountItem>(`/telegram-accounts/${accountId}/confirm`, { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async deleteTelegramAccount(accountId: number): Promise<TelegramAccountDeleteResult> {
+    return request<TelegramAccountDeleteResult>(`/telegram-accounts/${accountId}`, { method: 'DELETE' });
   },
 
   getCurrentUser(): Record<string, unknown> | null {

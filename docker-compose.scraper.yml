@@ -213,9 +213,11 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-TEXT}
       PYTHONUNBUFFERED: "1"
       SESSION_DIR: /app/sessions/outreach
+      TELEGRAM_OUTREACH_SESSION_DIR: /app/sessions/outreach
     volumes:
       - .:/app
       - ./sessions:/app/sessions
+      - ${TELEGRAM_OUTREACH_HOST_DIR:-./sessions/outreach}:/app/sessions/outreach
       - ./proxies.txt:/app/proxies.txt
       - ./media:/app/media
     depends_on:
@@ -333,10 +335,13 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
       MEDIA_BRIDGE_SECRET: ${MEDIA_BRIDGE_SECRET:-}
+      SESSION_DIR: /app/sessions/outreach
+      TELEGRAM_OUTREACH_SESSION_DIR: /app/sessions/outreach
     ports:
       - "${TS_IP_SCRAPER:?set TS_IP_SCRAPER in .env}:8090:8090"
     volumes:
       - .:/app
+      - ${TELEGRAM_OUTREACH_HOST_DIR:-./sessions/outreach}:/app/sessions/outreach
       - ./media:/app/media
     command: python -m uvicorn src.utils.media_bridge:app --host 0.0.0.0 --port 8090
     networks:

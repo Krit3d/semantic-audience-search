@@ -74,6 +74,7 @@ services:
       - "${INTERNAL_BIND_ADDR:-127.0.0.1}:8000:8000"
     volumes:
       - fastembed_cache:/app/model_cache
+      # Telegram sessions are managed on the German worker host through media_bridge.
       # - ./media:/app/media
     depends_on:
       - qdrant

@@ -70,7 +70,7 @@ const getDefaultCountry = (): string => {
   return region && region !== 'ru' && COUNTRIES.some(item => item.v === region) ? region : 'us';
 };
 
-export default function InstagramAccounts({ brandId }: { brandId?: number }) {
+export default function InstagramAccounts({ brandId, embedded = false }: { brandId?: number; embedded?: boolean }) {
   const toast = useToast();
   const [accounts, setAccounts] = useState<InstagramAccountItem[]>([]);
   const [brands, setBrands] = useState<BrandItem[]>([]);
@@ -124,11 +124,11 @@ export default function InstagramAccounts({ brandId }: { brandId?: number }) {
   };
 
   return (
-    <section aria-labelledby="instagram-accounts-title" className="bg-white border border-line rounded-[14px] overflow-hidden">
-      <div className="px-4 pt-3.5 flex flex-wrap items-center gap-2">
+    <section aria-labelledby="instagram-accounts-title" className={embedded ? 'bg-white' : 'bg-white border border-line rounded-[14px] overflow-hidden'}>
+      <div className="px-4 pt-4 flex flex-wrap items-center gap-2">
         <span className="w-9 h-9 rounded-[10px] bg-violet-50 text-violet-600 flex items-center justify-center"><Instagram size={18} /></span>
         <div className="min-w-0">
-          <h2 id="instagram-accounts-title" className="m-0 text-[16px] font-extrabold text-ink">Настройки аккаунтов</h2>
+          <h2 id="instagram-accounts-title" className="m-0 text-[15px] font-extrabold text-ink">Instagram через Bridgit</h2>
           <p className="m-0 text-[12px] text-muted">Пул аккаунтов бренда · автоматическая ротация</p>
         </div>
         <Btn size="sm" className="ml-auto !rounded-full" onClick={() => setAddOpen(true)}><Plus size={13} />Добавить аккаунт</Btn>

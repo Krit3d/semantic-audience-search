@@ -3,10 +3,19 @@ from pathlib import Path
 from urllib.parse import quote
 
 import aiofiles
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import Field
 
+from src.api.services.telegram_accounts import TelegramAccountService, TelegramAccountServiceError
+from src.api.telegram_schemas import (
+    TelegramAccountConfirmRequest,
+    TelegramAccountCreateRequest,
+    TelegramAccountDeleteResponse,
+    TelegramAccountResponse,
+)
 from src.config.config import MEDIA_DIR, Settings
+from src.db.database import Database
 
 app = FastAPI(title="Media Bridge")
 
@@ -14,6 +23,14 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 ALLOWED_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | {".pdf"}
 MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+
+
+class TelegramBridgeCreateRequest(TelegramAccountCreateRequest):
+    user_id: int = Field(strict=True, gt=0)
+
+
+class TelegramBridgeConfirmRequest(TelegramAccountConfirmRequest):
+    user_id: int = Field(strict=True, gt=0)
 
 
 def _detect_media_type(extension: str, content_type: str | None) -> str:
@@ -27,6 +44,24 @@ def _detect_media_type(extension: str, content_type: str | None) -> str:
 def _check_secret(request: Request, settings: Settings) -> None:
     if not settings.media_bridge_secret or request.headers.get("X-Bridge-Secret") != settings.media_bridge_secret:
         raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _telegram_service(request: Request) -> TelegramAccountService:
+    settings = Settings()  # type: ignore[call-arg]
+    _check_secret(request, settings)
+    service = getattr(request.app.state, "telegram_account_service", None)
+    if service is None:
+        service = TelegramAccountService(Database(settings.db_url), settings)
+        request.app.state.telegram_account_service = service
+    return service
+
+
+@app.exception_handler(TelegramAccountServiceError)
+async def telegram_service_error_handler(_: Request, error: TelegramAccountServiceError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content={"detail": {"code": error.code, "message": error.message, "field": error.field}},
+    )
 
 
 def _valid_signature(content: bytes, extension: str) -> bool:
@@ -51,7 +86,7 @@ def _valid_signature(content: bytes, extension: str) -> bool:
 
 @app.post("/upload")
 async def upload(request: Request, file: UploadFile = File(...)) -> dict:
-    settings = Settings() #type: ignore[call-arg]
+    settings = Settings()  # type: ignore[call-arg]
     _check_secret(request, settings)
     original_filename = file.filename or "file"
     extension = Path(original_filename).suffix.lower()
@@ -83,6 +118,54 @@ async def get_media(filename: str) -> FileResponse:
     if not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(path)
+
+
+@app.get("/internal/telegram-accounts", response_model=list[TelegramAccountResponse])
+async def bridge_list_telegram_accounts(
+    request: Request,
+    user_id: int = Query(gt=0),
+) -> list[TelegramAccountResponse]:
+    return await _telegram_service(request).list_accounts(user_id)
+
+
+@app.post("/internal/telegram-accounts", response_model=TelegramAccountResponse)
+async def bridge_add_telegram_account(
+    payload: TelegramBridgeCreateRequest,
+    request: Request,
+) -> TelegramAccountResponse:
+    return await _telegram_service(request).add_account(payload.user_id, payload.phone, payload.brand_id)
+
+
+@app.get("/internal/telegram-accounts/{account_id}", response_model=TelegramAccountResponse)
+async def bridge_get_telegram_account(
+    account_id: int,
+    request: Request,
+    user_id: int = Query(gt=0),
+) -> TelegramAccountResponse:
+    return await _telegram_service(request).get_account(user_id, account_id)
+
+
+@app.post("/internal/telegram-accounts/{account_id}/confirm", response_model=TelegramAccountResponse)
+async def bridge_confirm_telegram_account(
+    account_id: int,
+    payload: TelegramBridgeConfirmRequest,
+    request: Request,
+) -> TelegramAccountResponse:
+    return await _telegram_service(request).confirm_account(
+        payload.user_id,
+        account_id,
+        payload.code,
+        payload.password,
+    )
+
+
+@app.delete("/internal/telegram-accounts/{account_id}", response_model=TelegramAccountDeleteResponse)
+async def bridge_delete_telegram_account(
+    account_id: int,
+    request: Request,
+    user_id: int = Query(gt=0),
+) -> TelegramAccountDeleteResponse:
+    return await _telegram_service(request).delete_account(user_id, account_id)
 
 
 if __name__ == "__main__":

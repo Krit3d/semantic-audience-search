@@ -14,6 +14,7 @@ from src.api.routers.crm import (
     oauth,
     outreach,
     sender_accounts,
+    telegram_accounts,
     webhooks,
 )
 
@@ -24,6 +25,7 @@ router.include_router(auth.router)
 router.include_router(oauth.router)
 router.include_router(webhooks.router)
 router.include_router(instagram_accounts.router)
+router.include_router(telegram_accounts.router)
 router.include_router(sender_accounts.router)
 router.include_router(media.router, dependencies=_subscription)
 router.include_router(creators.router, dependencies=_subscription)

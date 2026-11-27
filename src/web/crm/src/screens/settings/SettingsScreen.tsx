@@ -1,4 +1,4 @@
-import { Archive, Building2, Check, ChevronDown, ChevronRight, CreditCard, Download, Instagram, Plus, Search, ShieldAlert, ShieldCheck, Upload, Users, X } from 'lucide-react';
+import { Archive, Building2, Check, ChevronDown, ChevronRight, CreditCard, Download, MessagesSquare, Plus, Search, ShieldAlert, ShieldCheck, Upload, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, ErrorState, Select, SkeletonLines } from '../../components/kit';
 import { Avatar, Btn, Modal, SidePanel, useToast } from '../../components/ui';
@@ -16,7 +16,7 @@ import { api,
 import { planTitle } from '../pricing/planMeta';
 import ProfileCard from './ProfileCard';
 import type { Social } from '../../data';
-import InstagramAccounts from './InstagramAccounts';
+import CommunicationAccounts from './CommunicationAccounts';
 import { downloadXlsx } from '../../services/spreadsheet';
 
 type Section = 'brands' | 'authors' | 'erid' | 'accounts';
@@ -197,7 +197,7 @@ export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
           {widget('brands', 'Описание бренда', `${brands.length} брендов · продукт, правила, условия, реквизиты`, <Building2 size={20} />)}
           {widget('authors', 'База авторов', `${creators.length} авторов · ${shortlist.length} в шорт-листе`, <Users size={20} />)}
           {widget('erid', 'Маркировка ERID', `${eridRecords.length} маркеров · ${noEridPubs.length} публикации без ERID`, <ShieldCheck size={20} />)}
-          {widget('accounts', 'Аккаунты для связи', 'Instagram · добавление и подтверждение', <Instagram size={20} />)}
+          {widget('accounts', 'Аккаунты для связи', 'Instagram и Telegram · добавление и подтверждение', <MessagesSquare size={20} />)}
         </div>
 
         {loading && <div className="bg-white border border-line rounded-[14px] p-5"><SkeletonLines rows={6} /></div>}
@@ -264,7 +264,7 @@ export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
           />
         )}
 
-        {!loading && !error && open === 'accounts' && <InstagramAccounts />}
+        {!loading && !error && open === 'accounts' && <CommunicationAccounts />}
       </div>
 
       {newBrandOpen && (

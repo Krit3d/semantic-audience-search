@@ -117,7 +117,7 @@ security = HTTPBasic()
 
 @app.exception_handler(RequestValidationError)
 async def handle_request_validation_error(request: Request, exc: RequestValidationError) -> Response:
-    if request.url.path.startswith("/api/v1/crm/instagram-accounts"):
+    if request.url.path.startswith(("/api/v1/crm/instagram-accounts", "/api/v1/crm/telegram-accounts")):
         errors = exc.errors()
         field = None
         if errors and errors[0].get("loc"):

@@ -103,6 +103,7 @@ class SenderAccountService:
         stmt = select(SenderAccount).where(
             SenderAccount.id == account_id,
             SenderAccount.user_id == user_id,
+            SenderAccount.platform == "instagram",
             or_(SenderAccount.brand_id == brand_id, SenderAccount.brand_id.is_(None)),
             SenderAccount.deleted_at.is_(None),
         )
@@ -125,6 +126,7 @@ class SenderAccountService:
                     select(SenderAccount)
                     .where(
                         SenderAccount.user_id == user_id,
+                        SenderAccount.platform == "instagram",
                         or_(SenderAccount.brand_id == brand_id, SenderAccount.brand_id.is_(None)),
                         SenderAccount.deleted_at.is_(None),
                     )

@@ -174,6 +174,10 @@ class Settings(BaseSettings):
         default=Path("sessions"),
         description="Directory for storing sessions",
     )
+    telegram_outreach_session_dir: Path = Field(
+        default=Path("sessions/outreach"),
+        description="Directory for persistent per-account Telegram outreach sessions",
+    )
     posts_limit: int = Field(
         default=10,
         description="Maximum number of posts to fetch per channel",

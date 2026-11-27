@@ -21,6 +21,7 @@ raw_sessions/
 *.session
 *.session-journal
 proxies.txt
+прокси новые.txt
 .local-storage/
 dist/
 node_modules/
@@ -34,8 +35,10 @@ channels.txt
 avatars/
 *.db
 
-# Backup directory
+# Private runtime state and backups
 backups/
+deliverables/
+var/
 
 # Certbot
 certbot/

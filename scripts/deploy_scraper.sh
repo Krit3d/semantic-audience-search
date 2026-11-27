@@ -46,6 +46,9 @@ rsync -avz --delete \
     --exclude='sessions/' \
     --exclude='.env' \
     --exclude='backups/' \
+    --exclude='deliverables/' \
+    --exclude='var/' \
+    --exclude='raw_sessions/' \
     --exclude='certbot/' \
     --exclude='media/' \
     --exclude='tests/' \

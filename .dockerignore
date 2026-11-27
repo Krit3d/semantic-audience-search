@@ -37,8 +37,10 @@ avatars/
 README.md
 .dockerignore
 
-# Backup directory
+# Private runtime state and backups
 backups/
+deliverables/
+var/
 
 # Certbot
 certbot/

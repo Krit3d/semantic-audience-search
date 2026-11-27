@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from src.api.dependencies import get_current_user
 from src.api.routers.crm.outreach import get_auto_outreach_service, router
+from src.api.services import auto_outreach as auto_outreach_module
 from src.api.schemas import (
     AutoOutreachAccountItem,
     AutoOutreachAuthorItem,
@@ -59,8 +60,8 @@ def sender(sender_id: int = 7) -> SenderAccount:
     return SenderAccount(
         id=sender_id,
         user_id=11,
-        platform="instagram",
-        provider="bridgit",
+        platform="telegram",
+        provider="telethon",
         login="sender",
         normalized_login="sender",
         status="ok",
@@ -204,7 +205,7 @@ async def test_outreach_requires_working_sender_before_generation() -> None:
     with pytest.raises(AutoOutreachServiceError) as error:
         await service.run(11, 5)
 
-    assert error.value.code == "instagram_account_required"
+    assert error.value.code == "telegram_account_required"
     generator.generate.assert_not_awaited()
 
 
@@ -281,3 +282,170 @@ async def test_outreach_run_requires_explicit_confirmation() -> None:
 
     assert response.status_code == 422
     assert service.run_calls == []
+
+
+class Result:
+    def __init__(self, values: list[object]) -> None:
+        self.values = values
+
+    def scalars(self) -> "Result":
+        return self
+
+    def all(self) -> list[object]:
+        return self.values
+
+
+def async_context(value: object) -> AsyncMock:
+    context = AsyncMock()
+    context.__aenter__.return_value = value
+    return context
+
+
+def verified_metadata(username: str, telegram_id: int) -> dict[str, object]:
+    return {
+        "telegram_verified_contacts": {
+            "schema_version": 1,
+            "contacts": [{
+                "telegram_id": str(telegram_id),
+                "username": username,
+                "role": "personal",
+                "status": "profile_verified",
+                "verified_at": "2026-11-26T12:00:00+00:00",
+                "verification": {"entity_type": "user", "session_count": 2},
+                "evidence": [{"source_type": "channel_description", "score": 90, "role": "personal"}],
+            }],
+        },
+    }
+
+
+def outreach_session(rows: list[object], previous_messages: list[str] | None = None) -> tuple[AsyncMock, AsyncMock]:
+    session = AsyncMock()
+    session.get.return_value = brand()
+    session.begin = MagicMock(return_value=async_context(None))
+    session.execute.side_effect = [
+        Result([sender()]),
+        Result(rows),
+        Result(previous_messages or []),
+    ]
+    db = AsyncMock()
+    db.async_session = MagicMock(return_value=async_context(session))
+    return db, session
+
+
+@pytest.mark.asyncio
+async def test_preview_requires_verified_telegram_and_blocks_outgoing_and_replies() -> None:
+    def row(deal_id: int, account_id: int, username: str, metadata: dict[str, object] | None, outgoing: bool, replied: bool) -> tuple[object, ...]:
+        return (
+            SimpleNamespace(id=deal_id),
+            SimpleNamespace(
+                id=account_id,
+                platform="INSTAGRAM",
+                username=username,
+                title=f"Автор {deal_id}",
+                raw_metadata=metadata,
+            ),
+            outgoing,
+            replied,
+        )
+
+    rows = [
+        row(21, 31, "instagram_one", verified_metadata("verified_one", 1001), False, False),
+        row(22, 32, "instagram_two", {"contacts": {"telegram_personal": ["unverified_two"]}}, False, False),
+        row(23, 33, "instagram_three", verified_metadata("verified_three", 1003), True, False),
+        row(24, 34, "instagram_four", verified_metadata("verified_four", 1004), False, True),
+    ]
+    db, session = outreach_session(rows, ["Старое Telegram-сообщение"])
+    service = AutoOutreachService(db, Settings.model_construct(), generator=SimpleNamespace(generate=AsyncMock()))
+
+    preview = await service.preview(11, 5)
+
+    assert preview.total_deals == 4
+    assert preview.eligible_count == 1
+    assert preview.already_contacted_count == 2
+    assert preview.unsupported_count == 1
+    assert preview.accounts[0].login == "sender"
+    assert [author.author_handle for author in preview.authors] == [
+        "@verified_one",
+        "@instagram_two",
+        "@verified_three",
+        "@verified_four",
+    ]
+    assert [author.eligible for author in preview.authors] == [True, False, False, False]
+    assert preview.authors[1].unavailable_reason == "Нет подтверждённого Telegram"
+    assert preview.authors[2].unavailable_reason == "Аутрич уже отправлен"
+    assert preview.authors[3].unavailable_reason == "Автор уже ответил"
+
+    sender_query = str(session.execute.await_args_list[0].args[0].compile(compile_kwargs={"literal_binds": True}))
+    assert "sender_accounts.platform = 'telegram'" in sender_query
+    assert "sender_accounts.provider = 'telethon'" in sender_query
+    assert "sender_accounts.status = 'ok'" in sender_query
+    assert "sender_accounts.rotation_enabled IS true" in sender_query
+
+
+@pytest.mark.asyncio
+async def test_queue_uses_verified_telegram_target_and_telethon_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    deal = SimpleNamespace(id=21, user_id=11, stage=1)
+    account = SimpleNamespace(
+        id=31,
+        username="instagram_author",
+        raw_metadata=verified_metadata("verified_author", 1001),
+    )
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.begin = MagicMock(return_value=async_context(None))
+    session.get.side_effect = [deal, account]
+    session.scalar.return_value = None
+    db = AsyncMock()
+    db.async_session = MagicMock(return_value=async_context(session))
+    service = AutoOutreachService(db, Settings.model_construct(), generator=SimpleNamespace(generate=AsyncMock()))
+    ensure_dialog = AsyncMock()
+    sender_account = sender()
+    ensure_thread = AsyncMock(return_value=(SimpleNamespace(), SimpleNamespace(), sender_account))
+    record_outgoing = AsyncMock()
+    monkeypatch.setattr(auto_outreach_module, "lock_user", AsyncMock())
+    monkeypatch.setattr(auto_outreach_module, "ensure_dialog_can_be_created", ensure_dialog)
+    monkeypatch.setattr(auto_outreach_module, "ensure_active_thread", ensure_thread)
+    monkeypatch.setattr(auto_outreach_module, "record_outgoing_message", record_outgoing)
+
+    result = await service._queue_candidate(11, candidate(), "Здравствуйте! Обсудим возможное сотрудничество?")
+
+    assert result.status == "queued"
+    assert result.sender_account_id == sender_account.id
+    ensure_dialog.assert_awaited_once_with(session, 11, 31, "telegram")
+    assert ensure_thread.await_args.kwargs["platform"] == "telegram"
+    message = session.add.call_args.args[0]
+    assert message.channel_type == "telegram"
+    assert message.channel_target == "@verified_author"
+    assert message.sender_instagram_account_id is None
+    record_outgoing.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_queue_rechecks_reply_or_outreach_before_assigning_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    deal = SimpleNamespace(id=21, user_id=11, stage=1)
+    account = SimpleNamespace(id=31, username="author", raw_metadata=verified_metadata("verified_author", 1001))
+    session = AsyncMock()
+    session.begin = MagicMock(return_value=async_context(None))
+    session.get.side_effect = [deal, account]
+    session.scalar.return_value = 901
+    db = AsyncMock()
+    db.async_session = MagicMock(return_value=async_context(session))
+    service = AutoOutreachService(db, Settings.model_construct(), generator=SimpleNamespace(generate=AsyncMock()))
+    ensure_thread = AsyncMock()
+    monkeypatch.setattr(auto_outreach_module, "lock_user", AsyncMock())
+    monkeypatch.setattr(auto_outreach_module, "ensure_active_thread", ensure_thread)
+
+    result = await service._queue_candidate(11, candidate(), "Здравствуйте! Обсудим возможное сотрудничество?")
+
+    assert result.status == "skipped"
+    assert result.error == "Telegram-аутрич уже отправлен или автор уже ответил"
+    ensure_thread.assert_not_awaited()
+    duplicate_query = str(session.scalar.await_args.args[0].compile(compile_kwargs={"literal_binds": True}))
+    assert "creator_messages.sender_type IN ('user', 'creator')" in duplicate_query
+    assert "lower(creator_messages.channel_type) = 'telegram'" in duplicate_query
+
+
+def test_generator_prompt_targets_telegram() -> None:
+    prompt = OutreachMessageGenerator._system_prompt()
+    assert "Telegram-сообщения" in prompt
+    assert "Instagram" not in prompt

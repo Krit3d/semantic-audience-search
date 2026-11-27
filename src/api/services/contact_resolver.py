@@ -1,11 +1,10 @@
 from dataclasses import dataclass
 from typing import Any
 
+from src.api.services.telegram_contact_metadata import get_verified_telegram_contacts
 from src.parser.creators.core.contacts import (
     is_valid_email,
-    is_valid_telegram_handle,
     normalize_phone,
-    normalize_telegram_handle,
 )
 
 
@@ -26,44 +25,17 @@ class ContactResolver:
         return contacts if isinstance(contacts, dict) else raw_metadata
 
     @staticmethod
-    def _blacklist(contacts: dict[str, Any]) -> set[str]:
-        channels = contacts.get("telegram_channels", [])
-        if not isinstance(channels, list):
-            return set()
-        return {normalize_telegram_handle(item) for item in channels if isinstance(item, str) and item.strip()}
-
-    @staticmethod
-    def _telegram_candidate(handle: Any, blacklist: set[str]) -> str | None:
-        if not isinstance(handle, str):
+    def _resolve_telegram(raw_metadata: dict[str, Any] | None) -> ContactResolutionResult | None:
+        contacts = get_verified_telegram_contacts(raw_metadata)
+        if not contacts:
             return None
-        normalized = normalize_telegram_handle(handle)
-        if not is_valid_telegram_handle(normalized) or normalized in blacklist:
-            return None
-        if normalized.lower().endswith("bot") or "joinchat" in normalized.lower():
-            return None
-        return normalized
-
-    @staticmethod
-    def _clean_username(value: Any) -> str:
-        if not isinstance(value, str):
-            return ""
-        return value.strip().removeprefix("@").strip()
-
-    @staticmethod
-    def _resolve_telegram(contacts: dict[str, Any], blacklist: set[str]) -> ContactResolutionResult | None:
-        groups = (
-            (contacts.get("advertising_telegrams") or contacts.get("telegram_advertisement"), "commercial"),
-            (contacts.get("telegram_personal"), "personal"),
-            (contacts.get("telegram_handles"), "general"),
+        primary = contacts[0]
+        return ContactResolutionResult(
+            "telegram",
+            f"@{primary['username']}",
+            True,
+            str(primary["role"]),
         )
-        for candidates, role in groups:
-            if not isinstance(candidates, (list, tuple)):
-                continue
-            for candidate in candidates:
-                handle = ContactResolver._telegram_candidate(candidate, blacklist)
-                if handle is not None:
-                    return ContactResolutionResult("telegram", f"@{handle}", True, role)
-        return None
 
     @staticmethod
     def _resolve_email(contacts: dict[str, Any]) -> ContactResolutionResult | None:
@@ -90,15 +62,14 @@ class ContactResolver:
     @staticmethod
     def _resolve_instagram(username: str | None, raw_metadata: dict[str, Any] | None) -> ContactResolutionResult | None:
         raw_username = username if username is not None else raw_metadata.get("username") if isinstance(raw_metadata, dict) else None
-        clean_username = ContactResolver._clean_username(raw_username)
+        clean_username = raw_username.strip().removeprefix("@").strip() if isinstance(raw_username, str) else ""
         return ContactResolutionResult("instagram", f"@{clean_username}", True, "direct") if clean_username else None
 
     @staticmethod
     def get_available_channels(raw_metadata: dict[str, Any] | None, username: str | None = None) -> list[ContactResolutionResult]:
         contacts = ContactResolver._contacts(raw_metadata)
-        blacklist = ContactResolver._blacklist(contacts)
         results = (
-            ContactResolver._resolve_telegram(contacts, blacklist),
+            ContactResolver._resolve_telegram(raw_metadata),
             ContactResolver._resolve_email(contacts),
             ContactResolver._resolve_whatsapp(contacts),
             ContactResolver._resolve_instagram(username, raw_metadata),
@@ -109,12 +80,12 @@ class ContactResolver:
     def resolve(raw_metadata: dict[str, Any] | None, username: str | None = None) -> ContactResolutionResult:
         available = ContactResolver.get_available_channels(raw_metadata, username)
         priorities = (
-            ("telegram", "commercial"),
-            ("email", "commercial"),
+            ("telegram", "direct"),
+            ("telegram", "manager"),
             ("telegram", "personal"),
+            ("email", "commercial"),
             ("email", "general"),
             ("whatsapp", "personal"),
-            ("telegram", "general"),
             ("instagram", "direct"),
         )
         for channel_type, role in priorities:

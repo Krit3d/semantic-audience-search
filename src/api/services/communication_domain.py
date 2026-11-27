@@ -430,7 +430,8 @@ async def ensure_active_thread(
         thread = await get_or_create_thread(session, working, deal)
         sender = await session.get(SenderAccount, working.sender_account_id)
         if sender is None:
-            raise CommunicationServiceError(409, "instagram_account_required", "Для общения требуется рабочий Instagram-аккаунт")
+            label = "Instagram" if normalized == "instagram" else "Telegram"
+            raise CommunicationServiceError(409, f"{normalized}_account_required", f"Для общения требуется рабочий {label}-аккаунт")
         if deal is not None:
             await update_deal_thread(session, deal, thread, working)
         return working, thread, sender
@@ -444,10 +445,11 @@ async def ensure_active_thread(
             if current is not None:
                 await ensure_open_task(session, deal)
             await session.flush()
+        label = "Instagram" if normalized == "instagram" else "Telegram"
         raise CommunicationServiceError(
             409,
-            "instagram_account_required",
-            "Для общения требуется рабочий Instagram-аккаунт",
+            f"{normalized}_account_required",
+            f"Для общения требуется рабочий {label}-аккаунт",
         )
     if current is not None:
         return (*await replace_channel(session, old_channel=current, new_sender=sender, deal=deal), sender)

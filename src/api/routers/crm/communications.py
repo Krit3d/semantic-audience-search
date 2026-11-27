@@ -16,7 +16,6 @@ from src.api.services.communication_domain import (
     CommunicationServiceError,
     ensure_active_thread,
     has_working_sender,
-    sync_legacy_pool,
 )
 from src.api.services.contact_resolver import ContactResolver
 from src.api.services.crm_client import TwentyCrmClient
@@ -46,18 +45,17 @@ async def get_account_availability(
     db: Database = Depends(get_db),
 ) -> CommunicationAccountAvailability:
     async with db.async_session() as session:
-        await sync_legacy_pool(session, current_user.id)
         total = await session.scalar(
             select(func.count(SenderAccount.id)).where(
                 SenderAccount.user_id == current_user.id,
-                SenderAccount.platform == "instagram",
+                SenderAccount.platform == "telegram",
                 SenderAccount.deleted_at.is_(None),
             ),
         )
         working = await session.scalar(
             select(func.count(SenderAccount.id)).where(
                 SenderAccount.user_id == current_user.id,
-                SenderAccount.platform == "instagram",
+                SenderAccount.platform == "telegram",
                 SenderAccount.deleted_at.is_(None),
                 SenderAccount.rotation_enabled.is_(True),
                 SenderAccount.status == "ok",
@@ -119,18 +117,23 @@ async def init_communication(
             channel_target = resolution.channel_target if resolution.channel_target else (f"@{account.username.lstrip('@')}" if account.username else "")
         if active_channel_type == "internal":
             active_channel_type = account.platform.lower() if account.platform else "instagram"
+        if active_channel_type == "telegram" and not channel_target:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "telegram_profile_not_verified", "message": "Нет подтверждённого Telegram-профиля"},
+            )
         await ensure_dialog_can_be_created(session, current_user.id, account.id, active_channel_type)
         channel = None
         thread = None
         sender_account = None
-        if active_channel_type == "instagram":
+        if active_channel_type in {"instagram", "telegram"}:
             try:
                 channel, thread, sender_account = await ensure_active_thread(
                     session,
                     user_id=current_user.id,
                     author_account=account,
                     deal=deal,
-                    platform="instagram",
+                    platform=active_channel_type,
                 )
             except CommunicationServiceError as error:
                 raise HTTPException(

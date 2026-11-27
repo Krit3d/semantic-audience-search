@@ -162,7 +162,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[12.5px] font-semibold text-red-600">Нет рабочих Instagram-аккаунтов в ротации.</div>
+                  <div className="text-[12.5px] font-semibold text-red-600">Нет авторизованных Telegram-аккаунтов в ротации.</div>
                 )}
                 {accounts.length === 1 && selectedDealIds.size > 1 && (
                   <p className="text-[11.5px] font-medium text-amber-700 mt-2">В пуле один аккаунт: все новые авторы получат сообщения с него.</p>

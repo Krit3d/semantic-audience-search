@@ -262,21 +262,22 @@ async def create_deal(
             )
             session.add(msg)
             await session.flush()
-            if channel_type == "instagram":
+            if channel_type in {"instagram", "telegram"}:
                 try:
                     channel, thread, sender = await ensure_active_thread(
                         session,
                         user_id=current_user.id,
                         author_account=account,
                         deal=deal,
-                        platform="instagram",
+                        platform=channel_type,
                     )
                 except CommunicationServiceError as error:
                     raise HTTPException(
                         status_code=error.status_code,
                         detail={"code": error.code, "message": error.message},
                     ) from None
-                deal.instagram_account_id = sender.legacy_account_id
+                if sender.platform == "instagram":
+                    deal.instagram_account_id = sender.legacy_account_id
                 msg.sender_instagram_account_id = sender.legacy_account_id
                 await record_outgoing_message(
                     session,
@@ -442,25 +443,26 @@ async def replace_deal_channel(
         if deal is None:
             raise HTTPException(status_code=404, detail="Сделка не найдена")
         await lock_user(session, current_user.id)
-        current = await get_current_channel(session, current_user.id, deal.account_id, "instagram")
+        current = await get_current_channel(session, current_user.id, deal.account_id, "telegram")
         excluded = frozenset({current.sender_account_id}) if current is not None else frozenset()
         if payload.sender_account_id is not None:
             sender = await session.get(SenderAccount, payload.sender_account_id)
             if (
                 sender is None
                 or sender.user_id != current_user.id
-                or sender.platform != "instagram"
+                or sender.platform != "telegram"
+                or sender.provider != "telethon"
                 or sender.status != "ok"
                 or sender.deleted_at is not None
             ):
-                raise HTTPException(status_code=409, detail="Выбранный аккаунт недоступен")
+                raise HTTPException(status_code=409, detail="Выбранный Telegram-аккаунт недоступен")
             sender.last_assigned_at = datetime.now(timezone.utc)
         else:
-            sender = await select_available_sender(session, current_user.id, "instagram", excluded)
+            sender = await select_available_sender(session, current_user.id, "telegram", excluded)
         if sender is None:
             raise HTTPException(
                 status_code=409,
-                detail={"code": "instagram_account_required", "message": "Нет рабочего аккаунта для замены канала"},
+                detail={"code": "telegram_account_required", "message": "Нет рабочего Telegram-аккаунта для замены канала"},
             )
         if current is not None and current.sender_account_id == sender.id and current.status == "active":
             return _deal_item(deal, account=deal.account)
@@ -474,7 +476,6 @@ async def replace_deal_channel(
                 sender=sender,
                 deal=deal,
             )
-        deal.instagram_account_id = sender.legacy_account_id
         await session.commit()
         await session.refresh(deal)
         return _deal_item(deal, account=deal.account)
@@ -683,11 +684,16 @@ async def send_deal_message(
         resolution = ContactResolver.resolve(account.raw_metadata, account.username)
         if payload.preferred_channel:
             target_channel = payload.preferred_channel
-            target_handle = resolve_target_for_channel(account, target_channel) or resolution.channel_target
+            target_handle = ContactResolver.resolve_channel_target(account.raw_metadata, account.username, target_channel)
         else:
             target_channel = resolution.channel_type or (account.platform.lower() if account.platform else "instagram")
             target_handle = resolution.channel_target
         target_channel = target_channel.lower()
+        if target_channel == "telegram" and not target_handle:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "telegram_profile_not_verified", "message": "Нет подтверждённого Telegram-профиля"},
+            )
         await ensure_dialog_can_be_created(session, current_user.id, account.id, target_channel)
         message = CreatorMessage(
             user_id=deal.user_id,
@@ -704,21 +710,22 @@ async def send_deal_message(
         )
         session.add(message)
         await session.flush()
-        if target_channel == "instagram":
+        if target_channel in {"instagram", "telegram"}:
             try:
                 channel, thread, sender = await ensure_active_thread(
                     session,
                     user_id=current_user.id,
                     author_account=account,
                     deal=deal,
-                    platform="instagram",
+                    platform=target_channel,
                 )
             except CommunicationServiceError as error:
                 raise HTTPException(
                     status_code=error.status_code,
                     detail={"code": error.code, "message": error.message},
                 ) from None
-            deal.instagram_account_id = sender.legacy_account_id
+            if sender.platform == "instagram":
+                deal.instagram_account_id = sender.legacy_account_id
             message.sender_instagram_account_id = sender.legacy_account_id
             await record_outgoing_message(
                 session,

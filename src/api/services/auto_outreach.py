@@ -19,8 +19,8 @@ from src.api.services.communication_domain import (
     ensure_active_thread,
     lock_user,
     record_outgoing_message,
-    sync_legacy_pool,
 )
+from src.api.services.contact_resolver import ContactResolver
 from src.api.services.dialog_quota import ensure_dialog_can_be_created
 from src.config.config import Settings
 from src.db.database import Database
@@ -63,7 +63,7 @@ class OutreachSnapshot:
 
 
 class OutreachMessageGenerator:
-    """Generates neutral Instagram greetings using only the brand name."""
+    """Generates neutral Telegram greetings using only the brand name."""
 
     def __init__(self, settings: Settings, client: Any | None = None) -> None:
         self._client = client or AsyncOpenAI(
@@ -100,7 +100,7 @@ class OutreachMessageGenerator:
     @staticmethod
     def _system_prompt() -> str:
         return (
-            "Ты пишешь нейтральные первые Instagram-сообщения от имени бренда. "
+            "Ты пишешь нейтральные первые Telegram-сообщения от имени бренда. "
             "Единственные данные, которые можно использовать в тексте, — название бренда "
             "из сообщения пользователя. Не упоминай и не выдумывай имена, логины, никнеймы, "
             "тематику и описание автора, продукты, условия, цифры или факты о бренде. "
@@ -148,8 +148,8 @@ class AutoOutreachService:
         if snapshot.candidates and not snapshot.senders:
             raise AutoOutreachServiceError(
                 409,
-                "instagram_account_required",
-                "Для автоматической рассылки нужен хотя бы один рабочий Instagram-аккаунт в ротации",
+                "telegram_account_required",
+                "Для автоматической рассылки нужен хотя бы один авторизованный Telegram-аккаунт в ротации",
             )
 
         used_messages = {_message_key(text) for text in snapshot.previous_messages if text}
@@ -184,12 +184,12 @@ class AutoOutreachService:
                 brand = await session.get(Brand, brand_id)
                 if brand is None or brand.user_id != user_id:
                     raise AutoOutreachServiceError(404, "brand_not_found", "Бренд не найден")
-                await sync_legacy_pool(session, user_id)
                 senders = list((await session.execute(
                     select(SenderAccount)
                     .where(
                         SenderAccount.user_id == user_id,
-                        SenderAccount.platform == "instagram",
+                        SenderAccount.platform == "telegram",
+                        SenderAccount.provider == "telethon",
                         SenderAccount.deleted_at.is_(None),
                         SenderAccount.rotation_enabled.is_(True),
                         SenderAccount.status == "ok",
@@ -197,19 +197,30 @@ class AutoOutreachService:
                     .order_by(SenderAccount.last_assigned_at.asc().nulls_first(), SenderAccount.id.asc())
                 )).scalars().all())
 
-                contacted = (
+                outgoing = (
                     select(CreatorMessage.id)
                     .where(
                         CreatorMessage.user_id == user_id,
                         CreatorMessage.account_id == Deal.account_id,
                         CreatorMessage.sender_type == "user",
-                        func.lower(CreatorMessage.channel_type) == "instagram",
+                        func.lower(CreatorMessage.channel_type) == "telegram",
+                    )
+                    .correlate(Deal)
+                    .exists()
+                )
+                replied = (
+                    select(CreatorMessage.id)
+                    .where(
+                        CreatorMessage.user_id == user_id,
+                        CreatorMessage.account_id == Deal.account_id,
+                        CreatorMessage.sender_type == "creator",
+                        func.lower(CreatorMessage.channel_type) == "telegram",
                     )
                     .correlate(Deal)
                     .exists()
                 )
                 rows = (await session.execute(
-                    select(Deal, Account, contacted)
+                    select(Deal, Account, outgoing, replied)
                     .join(Account, Account.id == Deal.account_id)
                     .where(Deal.user_id == user_id, Deal.stage == PRIMARY_CONTACT_STAGE)
                     .order_by(Deal.created_at.asc(), Deal.id.asc())
@@ -219,7 +230,7 @@ class AutoOutreachService:
                         select(CreatorMessage.text).where(
                             CreatorMessage.user_id == user_id,
                             CreatorMessage.sender_type == "user",
-                            func.lower(CreatorMessage.channel_type) == "instagram",
+                            func.lower(CreatorMessage.channel_type) == "telegram",
                             CreatorMessage.text.is_not(None),
                         )
                     )).scalars().all()
@@ -231,31 +242,40 @@ class AutoOutreachService:
                 authors: list[AutoOutreachAuthorItem] = []
                 already_contacted_count = 0
                 unsupported_count = 0
-                for deal, account, has_contact in rows:
-                    is_instagram = (account.platform or "").strip().lower() == "instagram"
+                for deal, account, has_outgoing, has_reply in rows:
                     username = (account.username or "").strip()
-                    eligible = is_instagram and bool(username) and not has_contact
+                    telegram_target = ContactResolver.resolve_channel_target(
+                        account.raw_metadata,
+                        account.username,
+                        "telegram",
+                    )
+                    has_contact = bool(has_outgoing or has_reply)
+                    eligible = bool(telegram_target) and not has_contact
                     unavailable_reason = None
-                    if has_contact:
+                    if has_reply:
+                        already_contacted_count += 1
+                        unavailable_reason = "Автор уже ответил"
+                    elif has_outgoing:
                         already_contacted_count += 1
                         unavailable_reason = "Аутрич уже отправлен"
-                    elif not is_instagram or not username:
+                    elif not telegram_target:
                         unsupported_count += 1
-                        unavailable_reason = "Нет доступного Instagram"
+                        unavailable_reason = "Нет подтверждённого Telegram"
+                    display_handle = telegram_target or (f"@{username.lstrip('@')}" if username else str(account.id))
                     authors.append(AutoOutreachAuthorItem(
                         deal_id=deal.id,
                         account_id=account.id,
                         author_name=account.title or username or str(account.id),
-                        author_handle=f"@{username.lstrip('@')}" if username else str(account.id),
+                        author_handle=display_handle,
                         already_contacted=has_contact,
                         eligible=eligible,
                         unavailable_reason=unavailable_reason,
                     ))
-                    if eligible and (selected_deal_ids is None or deal.id in selected_deal_ids):
+                    if eligible and telegram_target and (selected_deal_ids is None or deal.id in selected_deal_ids):
                         candidates.append(OutreachCandidate(
                             deal_id=deal.id,
                             account_id=account.id,
-                            author_username=username,
+                            author_username=telegram_target,
                         ))
                 return OutreachSnapshot(
                     brand=brand,
@@ -303,27 +323,32 @@ class AutoOutreachService:
                     if deal is None or deal.user_id != user_id or deal.stage != PRIMARY_CONTACT_STAGE:
                         return self._skipped_result(candidate, "Сделка уже не находится на этапе первичного контакта")
                     account = await session.get(Account, candidate.account_id)
-                    if account is None or not account.username:
-                        return self._skipped_result(candidate, "У автора недоступен Instagram-адрес")
+                    telegram_target = (
+                        ContactResolver.resolve_channel_target(account.raw_metadata, account.username, "telegram")
+                        if account is not None
+                        else None
+                    )
+                    if account is None or not telegram_target:
+                        return self._skipped_result(candidate, "У автора нет подтверждённого Telegram-контакта")
                     existing = await session.scalar(
                         select(CreatorMessage.id)
                         .where(
                             CreatorMessage.user_id == user_id,
                             CreatorMessage.account_id == candidate.account_id,
-                            CreatorMessage.sender_type == "user",
-                            func.lower(CreatorMessage.channel_type) == "instagram",
+                            CreatorMessage.sender_type.in_(("user", "creator")),
+                            func.lower(CreatorMessage.channel_type) == "telegram",
                         )
                         .limit(1)
                     )
                     if existing is not None:
-                        return self._skipped_result(candidate, "Приветственное сообщение уже отправляли")
-                    await ensure_dialog_can_be_created(session, user_id, account.id, "instagram")
+                        return self._skipped_result(candidate, "Telegram-аутрич уже отправлен или автор уже ответил")
+                    await ensure_dialog_can_be_created(session, user_id, account.id, "telegram")
                     channel, thread, sender = await ensure_active_thread(
                         session,
                         user_id=user_id,
                         author_account=account,
                         deal=deal,
-                        platform="instagram",
+                        platform="telegram",
                     )
                     message = CreatorMessage(
                         user_id=user_id,
@@ -331,14 +356,12 @@ class AutoOutreachService:
                         deal_id=deal.id,
                         sender_type="user",
                         text=text,
-                        channel_type="instagram",
-                        channel_target=candidate.author_handle,
+                        channel_type="telegram",
+                        channel_target=telegram_target,
                         external_message_id=None,
                     )
                     session.add(message)
                     await session.flush()
-                    deal.instagram_account_id = sender.legacy_account_id
-                    message.sender_instagram_account_id = sender.legacy_account_id
                     await record_outgoing_message(
                         session,
                         message=message,

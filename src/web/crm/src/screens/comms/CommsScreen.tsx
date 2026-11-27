@@ -45,13 +45,17 @@ function formatChannelName(channelType?: string | null): string {
 }
 
 const channelToneClasses: Record<string, string> = {
-  telegram: 'border-gray-200 bg-gray-100 text-gray-400',
-  instagram: 'border-violet-200 bg-violet-50 text-violet-700',
+  telegram: 'border-sky-200 bg-sky-50 text-sky-700',
+  instagram: 'border-gray-200 bg-gray-100 text-gray-400',
   email: 'border-gray-200 bg-gray-100 text-gray-400',
   whatsapp: 'border-gray-200 bg-gray-100 text-gray-400',
 };
 
-const isChannelAvailable = (channelType?: string | null): boolean => (channelType?.toLowerCase() ?? 'instagram') === 'instagram';
+const hasVerifiedTelegram = (channel?: CommunicationChannelItem | null): boolean =>
+  Boolean(channel?.available_channels?.some(option => option.channel_type.toLowerCase() === 'telegram'));
+
+const isChannelAvailable = (channelType: string | null | undefined, hasVerifiedContact: boolean): boolean =>
+  channelType?.toLowerCase() === 'telegram' && hasVerifiedContact;
 
 export type CommsMessage = DealMsg & {
   media_url?: string | null;
@@ -99,13 +103,13 @@ function VideoPlayer({ src }: { src: string }) {
 
 export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, initialAuthorId, initialDealId, onNewDeal }: { deals: Deal[]; user: Record<string, unknown> | null; onOpenDeal?: (id: string) => void; onOpenSettings: () => void; initialAuthorId?: string | null; initialDealId?: string | null; onNewDeal?: (authorId: string, meta?: { name?: string; handle?: string }) => void }) {
   const toast = useToast();
-  const [instagramPromptOpen, setInstagramPromptOpen] = useState(false);
-  const [hasInstagramAccount, setHasInstagramAccount] = useState(false);
+  const [telegramNoticeOpen, setTelegramNoticeOpen] = useState(false);
+  const [hasTelegramAccount, setHasTelegramAccount] = useState(false);
   const [channels, setChannels] = useState<CommunicationChannelItem[]>([]);
   const [channelsLoading, setChannelsLoading] = useState(true);
   const [channelsError, setChannelsError] = useState<string | null>(null);
   const [selectedAuthorId, setSelectedAuthorId] = useState<string | null>(null);
-  const [activeChannelType, setActiveChannelType] = useState<string>('instagram');
+  const [activeChannelType, setActiveChannelType] = useState<string>('telegram');
   const [msgs, setMsgs] = useState<CommsMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
@@ -136,15 +140,11 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
     api.getCommunicationAccountAvailability()
       .then(availability => {
         if (cancelled) return;
-        const hasWorkingAccount = availability.has_working_account;
-        setHasInstagramAccount(hasWorkingAccount);
-        setInstagramPromptOpen(!hasWorkingAccount);
+        setHasTelegramAccount(availability.has_working_account);
+        setTelegramNoticeOpen(!availability.has_working_account);
       })
       .catch(() => {
-        if (!cancelled) {
-          setHasInstagramAccount(false);
-          setInstagramPromptOpen(false);
-        }
+        if (!cancelled) setHasTelegramAccount(false);
       });
     return () => { cancelled = true; };
   }, []);
@@ -258,9 +258,11 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   const targetDeal = ch && requestedDealId ? deals.find(d => d.id === String(requestedDealId) && d.authorId === String(ch.author_id)) : undefined;
   const activeDeals = ch ? deals.filter(d => d.authorId === String(ch.author_id) && d.stage >= 1 && d.stage <= 6) : [];
   const activeBudget = activeDeals.reduce((acc, d) => acc + d.budget, 0);
-  const channelUnavailable = !isChannelAvailable(activeChannelType);
-  const instagramUnavailable = activeChannelType === 'instagram' && !hasInstagramAccount;
-  const composerUnavailable = channelUnavailable || instagramUnavailable;
+  const verifiedTelegram = hasVerifiedTelegram(ch);
+  const telegramContactUnavailable = activeChannelType === 'telegram' && !verifiedTelegram;
+  const channelUnavailable = !isChannelAvailable(activeChannelType, verifiedTelegram);
+  const telegramUnavailable = activeChannelType === 'telegram' && verifiedTelegram && !hasTelegramAccount;
+  const composerUnavailable = channelUnavailable || telegramUnavailable;
 
   const chatRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -275,7 +277,7 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   }, [draft]);
 
   useEffect(() => {
-    setActiveChannelType('instagram');
+    if (ch) setActiveChannelType('telegram');
   }, [ch?.author_id]);
 
   useEffect(() => {
@@ -348,12 +350,12 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
 
   const send = () => {
     if (channelUnavailable) {
-      toast('info', 'Сейчас доступен только Instagram Direct');
+      toast('info', telegramContactUnavailable ? 'У автора нет подтверждённого Telegram-контакта' : 'Сейчас для отправки доступен только Telegram');
       return;
     }
-    if (instagramUnavailable) {
-      setInstagramPromptOpen(true);
-      toast('err', 'Не добавлен ни один Instagram-аккаунт');
+    if (telegramUnavailable) {
+      setTelegramNoticeOpen(true);
+      toast('err', 'Не добавлен ни один Telegram-аккаунт');
       return;
     }
     if ((!draft.trim() && !attachedFile) || !ch || isUploading) return;
@@ -378,10 +380,10 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   };
 
   const handleStartChat = (targetId: string, channelType?: string) => {
-    if ((!channelType || channelType === 'instagram') && !hasInstagramAccount) {
+    if (channelType === 'telegram' && !hasTelegramAccount) {
       setNewChatOpen(false);
-      setInstagramPromptOpen(true);
-      toast('err', 'Не добавлен ни один Instagram-аккаунт');
+      setTelegramNoticeOpen(true);
+      toast('err', 'Не добавлен ни один Telegram-аккаунт');
       return;
     }
     api.initCommunication(targetId, channelType)
@@ -397,10 +399,6 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
   const handleReplaceChannel = () => {
     const deal = targetDeal ?? activeDeals[0];
     if (!deal || replacingChannel) return;
-    if (!hasInstagramAccount) {
-      setInstagramPromptOpen(true);
-      return;
-    }
     setReplacingChannel(true);
     api.replaceDealChannel(Number(deal.id))
       .then(updated => {
@@ -525,7 +523,7 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
             </div>
             {Boolean(targetDeal?.title ?? ch?.deal_title) && <div className="text-[11.5px] font-semibold text-muted truncate">Сделка: {targetDeal?.title ?? ch?.deal_title}</div>}
             {ch?.instagram_login && <div className={'text-[11px] font-semibold truncate ' + (ch.instagram_deleted ? 'text-red-600' : 'text-violet-600')}>Отправитель: @{ch.instagram_login}{ch.instagram_deleted ? ' · аккаунт удалён' : ch.instagram_status !== 'ok' ? ' · требует действия' : ''}</div>}
-            {activeDeals.length > 0 && activeChannelType === 'instagram' && (
+            {activeDeals.length > 0 && activeChannelType === 'telegram' && (
               <button type="button" disabled={replacingChannel} onClick={handleReplaceChannel} className="self-start text-[11px] font-semibold text-brand-600 hover:text-brand-700 disabled:opacity-50">
                 {replacingChannel ? 'Заменяем канал…' : 'Заменить аккаунт'}
               </button>
@@ -533,17 +531,17 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
             <div className="flex items-center gap-1.5 mt-0.5">
               {ch && <div ref={channelMenuRef} className="relative">
                 <button type="button" aria-expanded={channelMenuOpen} onClick={() => setChannelMenuOpen(open => !open)}
-                  className={'rounded-lg border px-2.5 py-1 text-[12px] font-semibold flex items-center gap-1.5 transition-colors ' + (channelToneClasses[activeChannelType.toLowerCase()] || 'border-line bg-gray-50 text-gray-700')}>
+                  className={'rounded-lg border px-2.5 py-1 text-[12px] font-semibold flex items-center gap-1.5 transition-colors ' + (channelUnavailable ? 'border-gray-200 bg-gray-100 text-gray-400' : (channelToneClasses[activeChannelType.toLowerCase()] || 'border-line bg-gray-50 text-gray-700'))}>
                   {formatChannelName(activeChannelType)}
                   <ChevronDown size={13} className={'transition-transform ' + (channelMenuOpen ? 'rotate-180' : '')} />
                 </button>
                 {channelMenuOpen && (() => {
                   const available = (ch.available_channels ?? []).filter(option => option.channel_type && option.channel_type.toLowerCase() !== 'internal');
-                  const options = Array.from(new Map((available.length ? available : [{ channel_type: 'instagram' }]).map(option => [option.channel_type.toLowerCase(), option])).values());
+                  const options = Array.from(new Map([{ channel_type: 'telegram', channel_target: '' }, ...(available.length ? available : [{ channel_type: 'instagram', channel_target: '' }])].map(option => [option.channel_type.toLowerCase(), option])).values());
                   return <div className="absolute top-full left-0 mt-1 z-30 min-w-[210px] bg-white rounded-xl shadow-lg border border-line py-1">
                     <div className="text-[10px] uppercase font-bold text-gray-400 px-3 py-1">Способ связи</div>
                     {options.map(option => {
-                      const availableChannel = isChannelAvailable(option.channel_type);
+                      const availableChannel = isChannelAvailable(option.channel_type, verifiedTelegram);
                       return <button key={option.channel_type} type="button" disabled={!availableChannel}
                         title={availableChannel ? undefined : 'Временно недоступно'}
                         className={'w-full flex items-center justify-between px-3 py-2 text-[12.5px] font-semibold text-left transition-colors ' + (availableChannel ? 'hover:bg-slate-50' : 'bg-gray-50 text-gray-400 cursor-not-allowed')}
@@ -637,13 +635,12 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
           })}
         </div>
         {channelUnavailable && (
-          <div className="px-4 py-2.5 border-t border-gray-200 bg-gray-50 text-[12.5px] font-semibold text-gray-500">
-            {formatChannelName(activeChannelType)} временно недоступен. Выберите Instagram Direct — история переписки сохранится.
-          </div>
-        )}
-        {instagramUnavailable && (
           <div className="px-4 py-2.5 border-t border-amber-200 bg-amber-50 text-[12.5px] font-semibold text-amber-800">
-            Не добавлен ни один Instagram-аккаунт. История сообщений доступна только для просмотра.
+            {ch && telegramContactUnavailable
+              ? 'У автора нет подтверждённого Telegram-контакта. История сообщений доступна только для просмотра.'
+              : ch && activeChannelType === 'instagram'
+                ? 'Отправка через Instagram Direct недоступна. История сообщений доступна только для просмотра.'
+                : 'Не добавлен ни один Telegram-аккаунт. История сообщений доступна только для просмотра.'}
           </div>
         )}
         <div className="p-3.5 border-t border-line bg-white shrink-0 flex items-end gap-2">
@@ -669,7 +666,7 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
             onChange={e => setDraft(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
             disabled={composerUnavailable}
-            placeholder={channelUnavailable ? 'Доступен только Instagram Direct' : instagramUnavailable ? 'Не добавлен ни один Instagram-аккаунт' : 'Сообщение для ' + (a?.nick ?? '') + '…'}
+            placeholder={ch && telegramContactUnavailable ? 'У автора нет подтверждённого Telegram-контакта' : channelUnavailable ? 'Для отправки доступен только Telegram' : 'Сообщение для ' + (a?.nick ?? '') + '…'}
             className="flex-1 resize-none scroll-thin rounded-xl border border-line px-3.5 py-2.5 text-[13px] leading-snug outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100 transition-shadow disabled:opacity-60" />
           <Btn onClick={send} disabled={(!draft.trim() && !attachedFile) || isUploading || composerUnavailable} className="!rounded-xl !w-9.5 !h-9.5 !p-0 shrink-0"><Send size={15} /></Btn>
         </div>
@@ -702,16 +699,16 @@ export default function CommsScreen({ deals, user, onOpenDeal, onOpenSettings, i
           </div>
         </Modal>
       )}
-      {instagramPromptOpen && (
-        <Modal onClose={() => setInstagramPromptOpen(false)} w="max-w-md">
+      {telegramNoticeOpen && (
+        <Modal onClose={() => setTelegramNoticeOpen(false)} w="max-w-md">
           <div className="px-5 py-4 border-b border-line">
-            <h2 className="m-0 text-[16px] font-collab font-semibold text-ink">Instagram-аккаунты не добавлены</h2>
+            <h2 className="m-0 text-[16px] font-collab font-semibold text-ink">Telegram-аккаунты не добавлены</h2>
           </div>
           <div className="px-5 py-4 text-[13px] text-muted leading-relaxed">
-            Сейчас не добавлен ни один Instagram-аккаунт. Добавьте аккаунт в разделе «Аккаунты для связи», чтобы писать сообщения. История переписки доступна и без аккаунта.
+            Сейчас не добавлен ни один Telegram-аккаунт. Добавьте аккаунт в разделе «Аккаунты для связи», чтобы писать сообщения. История переписки доступна и без аккаунта.
           </div>
           <div className="px-5 py-4 border-t border-line flex justify-end gap-2">
-            <Btn variant="secondary" onClick={() => setInstagramPromptOpen(false)}>Позже</Btn>
+            <Btn variant="secondary" onClick={() => setTelegramNoticeOpen(false)}>Позже</Btn>
             <Btn onClick={onOpenSettings}>Открыть аккаунты для связи</Btn>
           </div>
         </Modal>
@@ -760,8 +757,9 @@ function NewChatModal({ channels, onClose, onStart }: {
         {!loading && list.length === 0 && <Empty title="Авторы не найдены" text="Попробуйте изменить запрос" />}
         {list.map(creator => {
           const id = String(creator.accountid || creator.accountId || creator.id || creator.username || creator.handle || '');
+          const hasVerifiedTelegramContact = Boolean(creator.telegram_verified_contacts?.length);
           const contacts = [
-            ...(creator.telegram_commercial || creator.telegram_personal ? [{ channel_type: 'telegram', target: creator.telegram_commercial || creator.telegram_personal || '' }] : []),
+            { channel_type: 'telegram', target: creator.telegram_verified_target || '' },
             ...(creator.email ? [{ channel_type: 'email', target: creator.email }] : []),
             ...(creator.phone ? [{ channel_type: 'whatsapp', target: creator.phone }] : []),
             ...(creator.instagram || creator.username || creator.handle ? [{ channel_type: 'instagram', target: creator.instagram || creator.username || creator.handle || '' }] : []),
@@ -783,7 +781,7 @@ function NewChatModal({ channels, onClose, onStart }: {
               <div className="flex flex-wrap justify-end gap-1">
                 {contacts.map(contact => {
                   const exists = channels.some(channel => String(channel.author_id) === id && channel.channel_type === contact.channel_type);
-                  const availableChannel = isChannelAvailable(contact.channel_type);
+                  const availableChannel = isChannelAvailable(contact.channel_type, hasVerifiedTelegramContact);
                   return <button key={contact.channel_type} type="button" disabled={!availableChannel}
                     title={availableChannel ? undefined : 'Временно недоступно'}
                     onClick={() => onStart(id, contact.channel_type)}

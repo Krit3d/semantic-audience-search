@@ -46,6 +46,7 @@ from src.api.services.communication_domain import (
 )
 from src.api.services.dialog_quota import ensure_dialog_can_be_created
 from src.api.services.instagram_dialogs import is_instagram_deletion_locked
+from src.api.services.telegram_contact_metadata import get_verified_telegram_contacts
 from src.db.database import Database
 from src.db.models import Account, Content, Deal, CreatorMessage, User, UserShortlist
 from src.graph.client import Neo4jClient
@@ -420,6 +421,7 @@ async def crm_creators(
             else:
                 creator_status = shortlist.status
             deals_count = total_map.get(account.id, 0)
+            verified_telegram = get_verified_telegram_contacts(account.raw_metadata)
             creators.append(
                 {
                     "id": str(account.id),
@@ -443,6 +445,8 @@ async def crm_creators(
                     "dealsCount": deals_count,
                     "notes": shortlist.notes,
                     "useremail": current_user.email,
+                    "telegram_verified_target": f"@{verified_telegram[0]['username']}" if verified_telegram else None,
+                    "telegram_verified_contacts": verified_telegram,
                 }
             )
         return {"data": creators, "total": total_count}
@@ -726,6 +730,11 @@ async def send_creator_message(
             resolution = ContactResolver.resolve(account.raw_metadata, account.username)
             target_channel = resolution.channel_type if resolution.channel_type else (account.platform.lower() if account.platform else "instagram")
             target_handle = resolution.channel_target if resolution.channel_target else (f"@{account.username.lstrip('@')}" if account.username else "")
+        if target_channel == "telegram" and not target_handle:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "telegram_profile_not_verified", "message": "Нет подтверждённого Telegram-профиля"},
+            )
         await ensure_dialog_can_be_created(session, current_user.id, account.id, target_channel)
         message = CreatorMessage(
             user_id=current_user.id,
@@ -742,21 +751,21 @@ async def send_creator_message(
         )
         session.add(message)
         await session.flush()
-        if target_channel == "instagram":
+        if target_channel in {"instagram", "telegram"}:
             try:
                 channel, thread, sender = await ensure_active_thread(
                     session,
                     user_id=current_user.id,
                     author_account=account,
                     deal=deal,
-                    platform="instagram",
+                    platform=target_channel,
                 )
             except CommunicationServiceError as error:
                 raise HTTPException(
                     status_code=error.status_code,
                     detail={"code": error.code, "message": error.message},
                 ) from None
-            if deal is not None:
+            if deal is not None and sender.platform == "instagram":
                 deal.instagram_account_id = sender.legacy_account_id
             message.sender_instagram_account_id = sender.legacy_account_id
             await record_outgoing_message(

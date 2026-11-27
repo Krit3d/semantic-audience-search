@@ -118,6 +118,9 @@ class PostgresHydrator:
             if acc is None:
                 return None
 
+            if target_countries and (not acc.country or acc.country.strip().upper() not in target_countries):
+                return None
+
             if stop_words:
                 searchable_text = f"{acc.title or ''} {acc.category_path or ''} {acc.explanation or ''}".lower()
                 if any(sw in searchable_text for sw in stop_words):

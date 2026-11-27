@@ -245,6 +245,68 @@ class TestPostgresHydrator:
         url = PostgresHydrator._extract_profile_url("tiktok", "testuser", None)
         assert url is None
 
+    @pytest.mark.asyncio
+    async def test_country_filter_excludes_other_and_unknown_countries(self):
+        def make_account(account_id, country):
+            return MagicMock(
+                id=account_id,
+                country=country,
+                raw_metadata=None,
+                platform="telegram",
+                username=f"channel_{account_id}",
+                title=f"Channel {account_id}",
+                category_path=None,
+                explanation=None,
+                static_avg_er=None,
+                subscribers_count=None,
+                is_author_blog=True,
+                city=None,
+                gender=None,
+            )
+
+        accounts = [
+            make_account(1, "RU"),
+            make_account(2, "KZ"),
+            make_account(3, None),
+            make_account(4, "ru"),
+            make_account(5, "US"),
+        ]
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = accounts
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=result)
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=session)
+        session_context.__aexit__ = AsyncMock(return_value=None)
+        hydrator = PostgresHydrator(MagicMock(return_value=session_context))
+
+        def make_candidate(account_id, final_score, match_type="direct"):
+            return DbsfScoredCandidate(
+                account_id=account_id,
+                raw_vector_score=final_score,
+                raw_graph_score=0.0,
+                normalized_vector_score=final_score,
+                normalized_graph_score=0.0,
+                final_score=final_score,
+                match_type=match_type,
+            )
+
+        pairs = await hydrator.hydrate_and_filter_candidates(
+            direct_candidates=[
+                make_candidate(2, 0.99),
+                make_candidate(3, 0.98),
+                make_candidate(1, 0.90),
+            ],
+            affinity_candidates=[
+                make_candidate(5, 0.95, "affinity"),
+                make_candidate(4, 0.80, "affinity"),
+            ],
+            request=SearchRequest(query="test", countries=["ru"], author_type="all"),
+        )
+
+        assert [pair[1].account_id for pair in pairs] == [1, 4]
+        assert all(pair[1].country.upper() == "RU" for pair in pairs)
+
 
 class TestSearchService:
 

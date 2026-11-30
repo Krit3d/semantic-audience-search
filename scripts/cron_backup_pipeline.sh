@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -euo pipefail
+umask 077
 
 # Orchestrator script to run database backup and verification pipeline
 # Redirects all output to a rolling log file with timestamp prefixes per run

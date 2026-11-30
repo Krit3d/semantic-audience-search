@@ -2,6 +2,7 @@
 
 # Exit on error, undefined variable, and pipe failure for production robustness
 set -euo pipefail
+umask 077
 
 # Get the directory where this script is located to resolve relative paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

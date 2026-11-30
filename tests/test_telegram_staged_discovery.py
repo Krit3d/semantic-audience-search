@@ -71,6 +71,8 @@ async def test_direct_instagram_user_is_strong_and_skips_channels() -> None:
     results = await discovery.discover([TelegramSeed("direct_contact", "instagram_biography")])
     assert results[0].best_score == 90
     assert results[0].roles == ["direct"]
+    assert results[0].profile_verified is True
+    assert client.resolve_calls == 1
     assert client.full_calls == 0
     assert client.history_calls == 0
 
@@ -123,6 +125,7 @@ async def test_history_remains_fallback_for_signed_author() -> None:
     results = await discovery.discover([TelegramSeed("author_channel", "metadata:telegram_channels")])
     assert results[0].best_score == 95
     assert results[0].evidences[0].source_type == "signed_author"
+    assert results[0].profile_verified is True
     assert len(results[0].evidences) == 1
     assert sender_calls == 1
     assert client.history_calls == 1
@@ -158,12 +161,14 @@ async def test_persistent_channel_cache_survives_process_restart(tmp_path) -> No
     client = FakeClient(_channel(), _user(), _full("По рекламе @author_contact"))
     seed = TelegramSeed("author_channel", "metadata:telegram_channels")
     first = StagedTelegramChannelDiscovery(client, delay_s=0, store=store)
-    await first.discover([seed])
+    first_results = await first.discover([seed])
+    assert first_results[0].profile_verified is True
     assert client.full_calls == 1
 
     second = StagedTelegramChannelDiscovery(client, delay_s=0, store=store)
     results = await second.discover([seed])
     assert results[0].telegram_id == 20
+    assert results[0].profile_verified is False
     assert client.full_calls == 1
     assert client.resolve_calls == 2
 

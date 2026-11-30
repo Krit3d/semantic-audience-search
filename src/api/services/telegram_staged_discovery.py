@@ -252,6 +252,7 @@ class StagedTelegramChannelDiscovery(TelegramChannelDiscovery):
                 if getattr(message, "post_author", None) and isinstance(getattr(message, "from_id", None), PeerUser):
                     sender = await self._call(message.get_sender, method="resolve")
                     if isinstance(sender, User):
+                        self._fresh_user_ids.add(int(sender.id))
                         self._add_user(candidates, sender, self._evidence(
                             "signed_author", 95, "personal", channel, message.id, "Signed channel post",
                         ))

@@ -379,8 +379,8 @@ class TelegramContactStore:
                 status, entity_type, reason, self.clock(),
             ))
             connection.execute(
-                "DELETE FROM validation_leases WHERE account_id=? AND telegram_id=?",
-                (int(contact["account_id"]), int(contact["telegram_id"])),
+                "DELETE FROM validation_leases WHERE account_id=? AND telegram_id=? AND owner=?",
+                (int(contact["account_id"]), int(contact["telegram_id"]), session_name),
             )
             if status == "session_profile_verified":
                 connection.execute("""
@@ -388,6 +388,36 @@ class TelegramContactStore:
                     WHERE account_id=? AND applied_at IS NOT NULL
                 """, (self.clock(), int(contact["account_id"])))
             connection.commit()
+
+    def record_discovery_validation(self, contact: dict[str, Any], session_name: str) -> bool:
+        """Reuse a fresh discovery entity without another resolve or stealing leases."""
+        now = self.clock()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute("""
+                INSERT OR IGNORE INTO validations(
+                    account_id, telegram_id, session_name, status, entity_type, reason, checked_at
+                ) VALUES(?, ?, ?, 'session_profile_verified', 'user', 'discovery_entity_reuse', ?)
+            """, (
+                int(contact["account_id"]), int(contact["telegram_id"]), session_name, now,
+            ))
+            inserted = cursor.rowcount == 1
+            connection.execute("""
+                DELETE FROM validation_leases
+                WHERE account_id=? AND telegram_id=? AND owner=?
+            """, (int(contact["account_id"]), int(contact["telegram_id"]), session_name))
+            if inserted:
+                verified_sessions = connection.execute("""
+                    SELECT COUNT(DISTINCT session_name) FROM validations
+                    WHERE account_id=? AND telegram_id=? AND status='session_profile_verified'
+                """, (int(contact["account_id"]), int(contact["telegram_id"]))).fetchone()[0]
+                if int(verified_sessions) >= 2:
+                    connection.execute("""
+                        UPDATE accounts SET applied_at=NULL, updated_at=?
+                        WHERE account_id=? AND applied_at IS NOT NULL
+                    """, (now, int(contact["account_id"])))
+            connection.commit()
+            return inserted
 
     def release_validation(self, contact: dict[str, Any], owner: str) -> None:
         with self._connect() as connection:

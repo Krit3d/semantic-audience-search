@@ -45,6 +45,9 @@ class DiscoveredTelegramContact:
     access_hash: int | None
     username: str | None
     evidences: list[DiscoveryEvidence] = field(default_factory=list)
+    # True only when this session freshly resolved the same User profile.
+    # Cached/replayed entities must still undergo a real validation request.
+    profile_verified: bool = False
 
     @property
     def best_score(self) -> int:
@@ -98,6 +101,7 @@ class TelegramChannelDiscovery:
         self.include_admins = include_admins
         self.include_discussions = include_discussions
         self._entity_cache: dict[str, Any | None] = {}
+        self._fresh_user_ids: set[int] = set()
         # Reuse expensive channel results across all authors handled by this
         # process. Entity-only caching did not prevent repeated full crawls.
         self._channel_cache: dict[int, tuple[list[_Candidate], list[tuple[str, str]]]] = {}
@@ -157,6 +161,8 @@ class TelegramChannelDiscovery:
             return self._entity_cache[key]
         try:
             entity = await self._call(self.client.get_entity, key, method="resolve")
+            if isinstance(entity, User):
+                self._fresh_user_ids.add(int(entity.id))
         except (UsernameNotOccupiedError, UsernameInvalidError, ValueError):
             entity = None
         self._entity_cache[key] = entity
@@ -216,6 +222,7 @@ class TelegramChannelDiscovery:
             if getattr(message, "post_author", None) and isinstance(getattr(message, "from_id", None), PeerUser):
                 sender = await self._call(message.get_sender, method="resolve")
                 if isinstance(sender, User):
+                    self._fresh_user_ids.add(int(sender.id))
                     self._add_user(candidates, sender, self._evidence(
                         "signed_author", 95, "personal", channel, message.id, "Signed channel post",
                     ))
@@ -332,8 +339,9 @@ class TelegramChannelDiscovery:
             message_id=message_id,
         )
 
-    @staticmethod
-    def _add_user(candidates: dict[int, _Candidate], user: User, evidence: DiscoveryEvidence) -> None:
+    def _add_user(self, candidates: dict[int, _Candidate], user: User, evidence: DiscoveryEvidence) -> None:
+        if isinstance(user.access_hash, int):
+            self._fresh_user_ids.add(int(user.id))
         classification = classify_telethon_entity(user)
         if classification.kind is not TelegramEntityKind.USER or classification.telegram_id is None:
             return
@@ -349,14 +357,25 @@ class TelegramChannelDiscovery:
                 if evidence not in candidate.evidences:
                     candidate.evidences.append(evidence)
 
-    @staticmethod
-    def _results(candidates: dict[int, _Candidate]) -> list[DiscoveredTelegramContact]:
+    def _profile_verified(self, candidate: _Candidate) -> bool:
+        entity = candidate.entity
+        if int(entity.id) not in self._fresh_user_ids or not isinstance(entity.access_hash, int):
+            return False
+        username = (entity.username or "").lower()
+        if not is_valid_telegram_handle(username):
+            return False
+        if classify_telethon_entity(entity).kind is not TelegramEntityKind.USER:
+            return False
+        return not any(bool(getattr(entity, flag, False)) for flag in ("restricted", "scam", "fake", "deleted", "bot"))
+
+    def _results(self, candidates: dict[int, _Candidate]) -> list[DiscoveredTelegramContact]:
         results = [
             DiscoveredTelegramContact(
                 telegram_id=telegram_id,
                 access_hash=candidate.entity.access_hash,
                 username=candidate.entity.username.lower() if candidate.entity.username else None,
                 evidences=sorted(candidate.evidences, key=lambda item: item.score, reverse=True),
+                profile_verified=self._profile_verified(candidate),
             )
             for telegram_id, candidate in candidates.items()
         ]

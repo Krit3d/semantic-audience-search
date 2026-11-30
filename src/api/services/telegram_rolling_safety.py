@@ -34,9 +34,12 @@ class RollingTelegramSessionSafety(TelegramSessionSafety):
             return 0.0
         return max(0.0, events[-limit] + period - now)
 
+    def _recovery_floor(self, method: str | None) -> float:
+        return 2.0
+
     def _wait_time(self, now: float, method: str | None = None) -> float:
         delay = super()._wait_time(now, method)
-        pace = self._pace_multiplier()
+        pace = self._pace_multiplier(method)
         candidates = [delay]
         global_events = self._events(self._state, now)
         candidates.append(self._rolling_wait(
@@ -71,17 +74,18 @@ class RollingTelegramSessionSafety(TelegramSessionSafety):
                 self._events(state, now).append(now)
             self._write_state()
 
-    async def after_success(self) -> None:
-        await super().after_success()
+    async def after_success(self, method: str | None = None) -> None:
+        await super().after_success(method)
         async with self._async_lock:
-            pace = self._pace_multiplier()
+            state = self._pace_state(method, self.clock())
+            pace = self._pace_multiplier(method)
             if pace <= 1.0:
-                self._state["recovery_successes"] = 0
+                state["recovery_successes"] = 0
             else:
-                successes = int(self._state.get("recovery_successes", 0)) + 1
+                successes = int(state.get("recovery_successes", 0)) + 1
                 if successes >= self.RECOVERY_SUCCESSES_PER_STAGE:
-                    self._state["pace_multiplier"] = max(2.0, pace / 2.0)
-                    self._state["recovery_successes"] = 0
+                    state["pace_multiplier"] = max(self._recovery_floor(method), pace / 2.0)
+                    state["recovery_successes"] = 0
                 else:
-                    self._state["recovery_successes"] = successes
+                    state["recovery_successes"] = successes
             self._write_state()

@@ -155,7 +155,11 @@ class TelegramSessionSafety:
     def _jitter(self) -> float:
         return max(0.0, self.random_value()) * self.jitter_s
 
-    def _pace_multiplier(self) -> float:
+    def _pace_state(self, method: str | None, now: float) -> dict[str, Any]:
+        """Return the state that owns pace recovery for a method."""
+        return self._state
+
+    def _pace_multiplier(self, method: str | None = None) -> float:
         return min(8.0, max(1.0, float(self._state.get("pace_multiplier", 1.0))))
 
     def _reset_windows(self, now: float) -> None:
@@ -183,7 +187,7 @@ class TelegramSessionSafety:
 
     def _method_policy(self, method: str) -> dict[str, float | int]:
         policy = _METHOD_POLICIES.get(method, {})
-        pace = self._pace_multiplier()
+        pace = self._pace_multiplier(method)
         return {
             "min_interval_s": max(
                 self.min_interval_s,
@@ -202,7 +206,7 @@ class TelegramSessionSafety:
 
     def _wait_time(self, now: float, method: str | None = None) -> float:
         self._reset_windows(now)
-        pace = self._pace_multiplier()
+        pace = self._pace_multiplier(method)
         candidates = [float(self._state.get("not_before", 0.0))]
         last_request = float(self._state.get("last_request_at", 0.0))
         candidates.append(last_request + self.min_interval_s * pace + self._jitter())
@@ -257,9 +261,15 @@ class TelegramSessionSafety:
                 state["day_requests"] = int(state.get("day_requests", 0)) + 1
             self._write_state()
 
-    async def after_success(self) -> None:
+    async def after_success(self, method: str | None = None) -> None:
         async with self._async_lock:
             self._state["consecutive_errors"] = 0
+            self._state["success_count"] = int(self._state.get("success_count", 0)) + 1
+            self._state["last_success_at"] = self.clock()
+            if method:
+                state = self._method_state(method, self.clock())
+                state["success_count"] = int(state.get("success_count", 0)) + 1
+                state["last_success_at"] = self.clock()
             self._write_state()
 
     async def after_error(self, error: BaseException, method: str | None = None) -> None:
@@ -268,9 +278,14 @@ class TelegramSessionSafety:
             errors = int(self._state.get("consecutive_errors", 0)) + 1
             name = type(error).__name__
             self._state["consecutive_errors"] = errors
+            self._state["error_count"] = int(self._state.get("error_count", 0)) + 1
             self._state["last_error"] = name
             self._state["last_error_method"] = method or self._state.get("last_request_method") or "global"
             self._state["last_error_at"] = now
+            if method:
+                method_state = self._method_state(method, now)
+                method_state["error_count"] = int(method_state.get("error_count", 0)) + 1
+                method_state["last_error_at"] = now
             logger.warning(
                 "Telegram request failed: session=%s method=%s error=%s consecutive=%d",
                 self.session_file.name,
@@ -285,14 +300,17 @@ class TelegramSessionSafety:
                 raise TelegramSessionDisabled(name) from error
             if isinstance(error, FloodWaitError):
                 retry_after = float(error.seconds) + max(30.0, float(error.seconds) * 0.15) + self._jitter()
-                self._state["pace_multiplier"] = min(8.0, self._pace_multiplier() * 2.0)
+                pace_state = self._pace_state(method, now)
+                pace_state["pace_multiplier"] = min(8.0, self._pace_multiplier(method) * 2.0)
                 self._state["not_before"] = now + retry_after
                 self._state["last_flood_wait_s"] = int(error.seconds)
                 self._state["last_flood_wait_at"] = now
                 self._state["last_flood_wait_method"] = self._state["last_error_method"]
                 self._state["floodwait_count"] = int(self._state.get("floodwait_count", 0)) + 1
                 if method:
-                    self._method_state(method, now)["not_before"] = now + retry_after
+                    method_state = self._method_state(method, now)
+                    method_state["not_before"] = now + retry_after
+                    method_state["floodwait_count"] = int(method_state.get("floodwait_count", 0)) + 1
                 self._write_state()
                 raise TelegramSessionCooldown(retry_after, f"{name} method={self._state['last_error_method']}") from error
             if isinstance(error, RPCError) and errors >= 3:
@@ -320,7 +338,7 @@ class TelegramSessionSafety:
         except Exception as error:
             await self.after_error(error, method)
             raise
-        await self.after_success()
+        await self.after_success(method)
         return result
 
     async def iter_messages(self, client: Any, *args: Any, method: str = "history", **kwargs: Any) -> Any:
@@ -329,7 +347,7 @@ class TelegramSessionSafety:
         try:
             async for message in client.iter_messages(*args, **kwargs):
                 yield message
-            await self.after_success()
+            await self.after_success(method)
         except Exception as error:
             await self.after_error(error, method)
             raise

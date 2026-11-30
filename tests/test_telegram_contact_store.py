@@ -130,3 +130,30 @@ def test_late_successful_validation_reopens_applied_account(tmp_path: Path) -> N
     assert store.stats()["applied"] == 0
     ready = store.ready_validations()
     assert {(row["account_id"], row["telegram_id"]) for row in ready} == {(10, 20), (10, 30)}
+
+
+def test_discovery_validation_does_not_steal_other_sessions_lease(tmp_path: Path) -> None:
+    store = TelegramContactStore(tmp_path / "pipeline.sqlite3")
+    store.upsert_account(10, "author", True, [])
+    contact = _contact()
+    store.upsert_contact(contact)
+    leased = store.claim_validation("two.session")
+    assert leased is not None
+    assert store.record_discovery_validation(contact, "one.session") is True
+    assert store.claim_validation("three.session") is None
+    store.complete_validation(leased, "two.session", "session_profile_verified", "user", "ok")
+    ready = store.ready_validations()
+    assert len(ready) == 2
+    assert {row["session_name"] for row in ready} == {"one.session", "two.session"}
+
+
+def test_duplicate_discovery_validation_does_not_reopen_applied_account(tmp_path: Path) -> None:
+    store = TelegramContactStore(tmp_path / "pipeline.sqlite3")
+    store.upsert_account(10, "author", True, [])
+    contact = _contact()
+    store.upsert_contact(contact)
+    assert store.record_discovery_validation(contact, "one.session") is True
+    store.complete_validation(contact, "two.session", "session_profile_verified", "user", "ok")
+    store.mark_applied([10])
+    assert store.record_discovery_validation(contact, "one.session") is False
+    assert store.stats()["applied"] == 1

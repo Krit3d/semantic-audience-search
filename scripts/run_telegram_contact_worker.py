@@ -27,7 +27,9 @@ from telethon.network.connection.tcpmtproxy import ConnectionTcpMTProxyRandomize
 
 from scripts.validate_telegram_contacts import _inspect
 from src.api.services.telegram_channel_discovery import TelegramSeed
+from src.api.services.telegram_adaptive_safety import AdaptiveTelegramSessionSafety
 from src.api.services.telegram_contact_store import TelegramContactStore
+from src.api.services.telegram_pool_safety import TelegramPoolSafety
 from src.api.services.telegram_rolling_safety import RollingTelegramSessionSafety
 from src.api.services.telegram_session_safety import TelegramSessionCooldown
 from src.api.services.telegram_staged_discovery import StagedTelegramChannelDiscovery
@@ -44,6 +46,33 @@ def _evidence_json(contact: Any) -> str:
         serialized["message_url"] = item.message_url
         evidence.append(serialized)
     return json.dumps(evidence, ensure_ascii=False)
+
+
+def _persist_discovered_contact(
+    store: TelegramContactStore,
+    account_id: int,
+    contact: Any,
+    session_name: str,
+) -> bool:
+    row = {
+        "account_id": account_id,
+        "telegram_id": contact.telegram_id,
+        "username": (contact.username or "").lower(),
+        "best_score": contact.best_score,
+        "roles": "|".join(contact.roles),
+        "evidence_json": _evidence_json(contact),
+        "discovered_by": session_name,
+    }
+    store.upsert_contact(row)
+    if not contact.profile_verified:
+        return False
+    inserted = store.record_discovery_validation(row, session_name)
+    if inserted:
+        logger.info(
+            "Validation account=%s telegram_id=%s status=session_profile_verified reason=discovery_entity_reuse",
+            account_id, contact.telegram_id,
+        )
+    return inserted
 
 
 def _client(session_file: Path, config: dict[str, Any], proxy_url: str) -> TelegramClient:
@@ -93,6 +122,31 @@ async def _validate(client: TelegramClient, safety: RollingTelegramSessionSafety
     return True
 
 
+def _build_safety(session_file: Path, args: argparse.Namespace) -> RollingTelegramSessionSafety:
+    if args.adaptive_safety:
+        pool_path = Path(args.pool_safety_store).expanduser().resolve() if args.pool_safety_store else Path(args.store).expanduser().resolve().with_name("pool-safety.sqlite3")
+        pool = TelegramPoolSafety(
+            pool_path,
+            resolve_hourly_limit=args.pool_resolve_hourly_limit,
+        )
+        return AdaptiveTelegramSessionSafety(
+            session_file,
+            pool_safety=pool,
+            global_min_interval_s=args.adaptive_min_interval,
+            total_hourly_limit=args.adaptive_total_hourly_limit,
+            total_daily_limit=args.adaptive_total_daily_limit,
+            resolve_hourly_limit=args.adaptive_resolve_hourly_limit,
+            resolve_daily_limit=args.adaptive_resolve_daily_limit,
+        )
+    return RollingTelegramSessionSafety(
+        session_file,
+        min_interval_s=args.min_interval,
+        hourly_limit=args.hourly_limit,
+        daily_limit=args.daily_limit,
+        smooth_daily=not args.no_smooth_daily,
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
     session_file = Path(args.session).expanduser().resolve()
     if session_file.suffix != ".session":
@@ -107,13 +161,7 @@ async def run(args: argparse.Namespace) -> int:
 
     store = TelegramContactStore(args.store)
     client = _client(session_file, config, proxy_url)
-    safety = RollingTelegramSessionSafety(
-        session_file,
-        min_interval_s=args.min_interval,
-        hourly_limit=args.hourly_limit,
-        daily_limit=args.daily_limit,
-        smooth_daily=not args.no_smooth_daily,
-    )
+    safety = _build_safety(session_file, args)
     safety.acquire()
     discovery = StagedTelegramChannelDiscovery(
         client, post_limit=args.post_limit, max_channels=args.max_channels,
@@ -153,15 +201,8 @@ async def run(args: argparse.Namespace) -> int:
                                 await safety.wait_until_ready()
                             if account is not None:
                                 for contact in contacts:
-                                    store.upsert_contact({
-                                        "account_id": account["id"],
-                                        "telegram_id": contact.telegram_id,
-                                        "username": (contact.username or "").lower(),
-                                        "best_score": contact.best_score,
-                                        "roles": "|".join(contact.roles),
-                                        "evidence_json": _evidence_json(contact),
-                                        "discovered_by": session_name,
-                                    })
+                                    if _persist_discovered_contact(store, account["id"], contact, session_name):
+                                        validations += 1
                                 store.mark_account_status(account["id"], "completed")
                                 processed += 1
                                 logger.info(
@@ -206,6 +247,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-interval", type=float, default=8.0)
     parser.add_argument("--hourly-limit", type=int, default=60)
     parser.add_argument("--daily-limit", type=int, default=600)
+    parser.add_argument("--adaptive-safety", action="store_true")
+    parser.add_argument("--pool-safety-store")
+    parser.add_argument("--pool-resolve-hourly-limit", type=int, default=30)
+    parser.add_argument("--adaptive-min-interval", type=float, default=300.0)
+    parser.add_argument("--adaptive-total-hourly-limit", type=int, default=10)
+    parser.add_argument("--adaptive-total-daily-limit", type=int, default=200)
+    parser.add_argument("--adaptive-resolve-hourly-limit", type=int, default=4)
+    parser.add_argument("--adaptive-resolve-daily-limit", type=int, default=80)
     parser.add_argument("--cache-ttl", type=float, default=30 * 86400)
     parser.add_argument("--max-channels", type=int, default=5)
     parser.add_argument("--max-depth", type=int, default=1)

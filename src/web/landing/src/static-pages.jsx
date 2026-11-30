@@ -51,9 +51,14 @@ export function AboutPage() {
         <div className="mt-10 card p-6">
           <div className="text-[15px] font-bold text-ink-900">Реквизиты исполнителя</div>
           <p className="mt-2 text-[13px] leading-relaxed text-ink-600">
-            ИП Глушакова Марина Сергеевна · ИНН 672608517020 · ОГРНИП 326774600410105 ·{" "}
-            <a href="mailto:info@collabrama.ru" className="underline underline-offset-2 text-ink-800">info@collabrama.ru</a>
+            ИП Глушакова Марина Сергеевна · ИНН 672608517020 · ОГРНИП 326774600410105
           </p>
+          <div className="mt-2.5 flex flex-wrap gap-x-6 gap-y-2 text-[13px] leading-relaxed">
+            <a href="mailto:info@collabrama.ru" className="underline underline-offset-2 text-ink-800">info@collabrama.ru</a>
+            <span className="whitespace-nowrap text-ink-600">
+              Тел.: <a href="tel:+79998623070" className="underline underline-offset-2 text-ink-800">+7-999-86-23-070</a>
+            </span>
+          </div>
           <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[12.5px] font-semibold">
             <a href="/legal/offer.html" className="underline underline-offset-2 text-ink-700 hover:text-ink-900">Публичная оферта</a>
             <a href="/legal/privacy.html" className="underline underline-offset-2 text-ink-700 hover:text-ink-900">Политика обработки ПДн</a>

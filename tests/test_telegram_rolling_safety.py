@@ -63,13 +63,30 @@ async def test_success_streak_gradually_recovers_legacy_floodwait_pace(tmp_path:
     safety._state["pace_multiplier"] = 8.0
     safety._state["not_before"] = 5000.0
 
-    for _ in range(4):
+    for _ in range(safety.RECOVERY_SUCCESSES_PER_STAGE - 1):
         await safety.after_success()
     assert safety._state["pace_multiplier"] == 8.0
     await safety.after_success()
     assert safety._state["pace_multiplier"] == 4.0
     assert safety._state["not_before"] == 5000.0
 
-    for _ in range(5):
+    for _ in range(safety.RECOVERY_SUCCESSES_PER_STAGE):
         await safety.after_success()
     assert safety._state["pace_multiplier"] == 2.0
+
+    for _ in range(safety.RECOVERY_SUCCESSES_PER_STAGE):
+        await safety.after_success()
+    assert safety._state["pace_multiplier"] == 2.0
+
+
+def test_pace_does_not_retroactively_reduce_daily_budget(tmp_path: Path) -> None:
+    clock = [100000.0]
+    safety = _safety(tmp_path, clock, daily_limit=600)
+    safety._state.update({
+        "pace_multiplier": 2.0,
+        "day_window": int(clock[0] // 86400),
+        "day_requests": 599,
+        "request_events": [clock[0] - 7200] * 599,
+        "last_request_at": clock[0],
+    })
+    assert safety._wait_time(clock[0], "resolve") == 288.0

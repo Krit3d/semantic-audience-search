@@ -14,6 +14,8 @@ from src.api.services.telegram_session_safety import TelegramSessionSafety
 
 
 class RollingTelegramSessionSafety(TelegramSessionSafety):
+    RECOVERY_SUCCESSES_PER_STAGE = 200
+
     def __init__(self, *args: Any, smooth_daily: bool = True, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.smooth_daily = smooth_daily
@@ -41,7 +43,7 @@ class RollingTelegramSessionSafety(TelegramSessionSafety):
             global_events, now, max(1, int(self.hourly_limit / pace)), 3600.0,
         ))
         candidates.append(self._rolling_wait(
-            global_events, now, max(1, int(self.daily_limit / pace)), 86400.0,
+            global_events, now, self.daily_limit, 86400.0,
         ))
         if self.smooth_daily:
             last_request = float(self._state.get("last_request_at", 0.0))
@@ -77,8 +79,8 @@ class RollingTelegramSessionSafety(TelegramSessionSafety):
                 self._state["recovery_successes"] = 0
             else:
                 successes = int(self._state.get("recovery_successes", 0)) + 1
-                if successes >= 5:
-                    self._state["pace_multiplier"] = max(1.0, pace / 2.0)
+                if successes >= self.RECOVERY_SUCCESSES_PER_STAGE:
+                    self._state["pace_multiplier"] = max(2.0, pace / 2.0)
                     self._state["recovery_successes"] = 0
                 else:
                     self._state["recovery_successes"] = successes

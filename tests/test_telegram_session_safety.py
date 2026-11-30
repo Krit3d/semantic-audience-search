@@ -73,8 +73,16 @@ async def test_flood_wait_is_never_retried_immediately_and_tightens_pace(tmp_pat
     state = json.loads(safety.state_path.read_text(encoding="utf-8"))
     assert state["last_flood_wait_s"] == 12
     assert state["last_flood_wait_method"] == "full_channel"
+    assert state["last_flood_wait_at"] == clock[0]
+    assert state["floodwait_count"] == 1
     assert state["pace_multiplier"] == 2
     assert state["method_requests"]["full_channel"]["not_before"] > clock[0]
+
+    with pytest.raises(TelegramSessionCooldown):
+        await safety.call(limited, method="full_channel")
+    state = json.loads(safety.state_path.read_text(encoding="utf-8"))
+    assert state["floodwait_count"] == 2
+    assert state["pace_multiplier"] == 4
 
 
 @pytest.mark.asyncio

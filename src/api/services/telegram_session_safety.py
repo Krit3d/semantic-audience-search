@@ -193,10 +193,11 @@ class TelegramSessionSafety:
                 self.hourly_limit,
                 int(policy.get("hourly_limit", self.hourly_limit)),
             ) / pace)),
-            "daily_limit": max(1, int(min(
-                self.daily_limit,
-                int(policy.get("daily_limit", self.daily_limit)),
-            ) / pace)),
+            # Pace already lowers consumption through intervals and smoothing.
+            # Keep the absolute daily ceiling stable instead of applying it retroactively.
+            "daily_limit": max(1, min(
+                self.daily_limit, int(policy.get("daily_limit", self.daily_limit)),
+            )),
         }
 
     def _wait_time(self, now: float, method: str | None = None) -> float:
@@ -207,7 +208,7 @@ class TelegramSessionSafety:
         candidates.append(last_request + self.min_interval_s * pace + self._jitter())
         if int(self._state.get("hour_requests", 0)) >= max(1, int(self.hourly_limit / pace)):
             candidates.append((int(self._state["hour_window"]) + 1) * 3600 + self._jitter())
-        if int(self._state.get("day_requests", 0)) >= max(1, int(self.daily_limit / pace)):
+        if int(self._state.get("day_requests", 0)) >= self.daily_limit:
             candidates.append((int(self._state["day_window"]) + 1) * 86400 + self._jitter())
         if method:
             policy = self._method_policy(method)
@@ -287,7 +288,9 @@ class TelegramSessionSafety:
                 self._state["pace_multiplier"] = min(8.0, self._pace_multiplier() * 2.0)
                 self._state["not_before"] = now + retry_after
                 self._state["last_flood_wait_s"] = int(error.seconds)
+                self._state["last_flood_wait_at"] = now
                 self._state["last_flood_wait_method"] = self._state["last_error_method"]
+                self._state["floodwait_count"] = int(self._state.get("floodwait_count", 0)) + 1
                 if method:
                     self._method_state(method, now)["not_before"] = now + retry_after
                 self._write_state()

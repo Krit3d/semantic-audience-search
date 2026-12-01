@@ -75,8 +75,7 @@ async def fetch_instagram_profile(
         logger.error(
             "Unexpected error fetching Instagram profile %s: %s",
             handle,
-            e,
-            exc_info=True,
+            type(e).__name__,
         )
         raise
 

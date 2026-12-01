@@ -4,7 +4,7 @@ from src.parser.creators.core.utils import is_russian_text
 
 logger = logging.getLogger(__name__)
 
-MIN_SUBSCRIBERS: int = 5000
+MIN_SUBSCRIBERS: int = 1
 MAX_SUBSCRIBERS: int = 1000000
 
 

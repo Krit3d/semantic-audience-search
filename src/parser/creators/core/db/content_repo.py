@@ -75,6 +75,7 @@ def clean_and_validate_transcription(text: str | None) -> str | None:
 async def bulk_upsert_content(
     session: AsyncSession,
     content_values: list[dict[str, Any]],
+    process_external_links: bool = True,
 ) -> None:
     if not content_values:
         return
@@ -142,10 +143,11 @@ async def bulk_upsert_content(
 
     logger.debug("Bulk upserted %d content items", len(insert_values))
 
-    try:
-        await process_content_external_links(session, content_values)
-    except Exception as e:
-        logger.error("Failed to process external links from content batch: %s", e, exc_info=True)
+    if process_external_links:
+        try:
+            await process_content_external_links(session, content_values)
+        except Exception as e:
+            logger.error("Failed to process external links from content batch: %s", e, exc_info=True)
 
 
 async def process_content_external_links(

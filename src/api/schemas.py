@@ -679,6 +679,17 @@ class DealCreateRequest(BaseModel):
     initial_message: str | None = None
 
 
+class ShortlistBulkMoveRequest(BaseModel):
+    brand_id: int | None = Field(default=None, strict=True, gt=0)
+
+
+class ShortlistBulkMoveResponse(BaseModel):
+    total: int
+    created_count: int
+    moved_count: int
+    skipped_count: int
+
+
 class DealUpdateRequest(BaseModel):
     title: str | None = None
     stage: int | None = None
@@ -727,7 +738,7 @@ class AutoOutreachPreviewResponse(BaseModel):
 
 class AutoOutreachRequest(BaseModel):
     brand_id: int = Field(strict=True, gt=0)
-    deal_ids: list[int] = Field(default_factory=list, max_length=500)
+    deal_ids: list[int] = Field(default_factory=list)
     confirmed: bool
 
     @field_validator("confirmed")
@@ -736,6 +747,20 @@ class AutoOutreachRequest(BaseModel):
         if value is not True:
             raise ValueError("Для запуска рассылки требуется подтверждение")
         return value
+
+
+class AutoOutreachJobResponse(BaseModel):
+    id: int
+    status: str
+    position: int
+    total_count: int
+    queued_count: int
+    skipped_count: int
+    failed_count: int
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
 
 
 class AutoOutreachResultItem(BaseModel):
@@ -1279,7 +1304,7 @@ class CreatorImportCommitItem(BaseModel):
 
 
 class CreatorImportCommitRequest(BaseModel):
-    items: list[CreatorImportCommitItem] = Field(min_length=1, max_length=500)
+    items: list[CreatorImportCommitItem] = Field(min_length=1, max_length=30_000)
 
 
 class CreatorImportResult(BaseModel):

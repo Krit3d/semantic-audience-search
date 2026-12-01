@@ -95,6 +95,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   const [dealToDelete, setDealToDelete] = useState<Deal | null>(null);
   const [deletingDeal, setDeletingDeal] = useState(false);
   const [outreachOpen, setOutreachOpen] = useState(false);
+  const [movingShortlist, setMovingShortlist] = useState(false);
   const [repeatingDealId, setRepeatingDealId] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<KanbanCard | null>(null);
@@ -310,6 +311,21 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
     window.location.hash = `#/search?${params.toString()}`;
   };
 
+  const moveEntireShortlist = async () => {
+    if (movingShortlist || !shortlist?.length) return;
+    setMovingShortlist(true);
+    try {
+      const result = await api.moveShortlistToPrimaryContact();
+      setShortlist([]);
+      onRetryDeals();
+      toast('ok', `Перенесено в «Первичный контакт»: ${result.created_count + result.moved_count}`);
+    } catch {
+      toast('err', 'Не удалось перенести шорт-лист');
+    } finally {
+      setMovingShortlist(false);
+    }
+  };
+
   const renderShortCard = (card: ShortCard) => {
     const hue = hashHue(card.accountId);
     return (
@@ -461,6 +477,9 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <Btn variant="secondary" disabled={movingShortlist || !shortCards.length} onClick={() => { void moveEntireShortlist(); }}>
+            <Send size={14} />{movingShortlist ? 'Переносим…' : 'Весь шорт-лист → Первичный контакт'}
+          </Btn>
           <label className="flex items-center gap-2 w-[260px] h-9 box-border px-3 rounded-lg border border-line bg-white text-muted focus-within:border-brand-300 transition-colors">
             <Search size={14} />
             <span className="sr-only">Поиск по сделкам</span>

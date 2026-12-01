@@ -123,6 +123,26 @@ async def test_pool_selection_is_scoped_to_one_user(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+async def test_telegram_pool_selects_next_least_recently_assigned_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    item = sender()
+    item.platform = "telegram"
+    item.provider = "telethon"
+    session = AsyncMock()
+    session.execute.return_value = Result([item])
+    monkeypatch.setattr(communication_domain, "sync_legacy_pool", AsyncMock())
+
+    selected = await select_available_sender(session, 11, platform="telegram")
+
+    assert selected is item
+    statement = str(session.execute.await_args.args[0])
+    assert "sender_accounts.platform" in statement
+    assert "sender_accounts.rotation_enabled" in statement
+    assert "sender_accounts.status" in statement
+    assert "ORDER BY sender_accounts.last_assigned_at ASC NULLS FIRST, sender_accounts.id ASC" in statement
+    assert item.last_assigned_at is not None
+
+
+@pytest.mark.asyncio
 async def test_legacy_login_cannot_belong_to_another_user() -> None:
     legacy = UserInstagramAccount(
         id=5,

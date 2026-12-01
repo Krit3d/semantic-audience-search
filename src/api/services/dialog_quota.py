@@ -14,7 +14,7 @@ async def ensure_dialog_can_be_created(
     channel_type: str,
     now: datetime | None = None,
 ) -> None:
-    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
     normalized_channel = channel_type.lower()
     existing_stmt = (
         select(CreatorMessage.id)
@@ -33,7 +33,11 @@ async def ensure_dialog_can_be_created(
         .join(User, User.plan_id == SubscriptionPlan.id)
         .where(User.id == user_id)
     )
-    raw_limit = plan.limits.get("dialogs_monthly_limit") if plan is not None else None
+    raw_limit = (
+        user.dialogs_monthly_limit_override
+        if user is not None and user.dialogs_monthly_limit_override is not None
+        else plan.limits.get("dialogs_monthly_limit") if plan is not None else None
+    )
     if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
         return
     moment = now or datetime.now(timezone.utc)

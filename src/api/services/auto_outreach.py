@@ -1,5 +1,6 @@
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,7 +25,7 @@ from src.api.services.contact_resolver import ContactResolver
 from src.api.services.dialog_quota import ensure_dialog_can_be_created
 from src.config.config import Settings
 from src.db.database import Database
-from src.db.models import Account, Brand, CreatorMessage, Deal, SenderAccount
+from src.db.models import Account, AutoOutreachJob, Brand, CreatorMessage, Deal, SenderAccount
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +172,109 @@ class AutoOutreachService:
             results=results,
         )
 
+    async def start_background(self, user_id: int, brand_id: int, deal_ids: list[int] | None = None) -> AutoOutreachJob:
+        snapshot = await self._snapshot(user_id, brand_id, deal_ids)
+        if not snapshot.candidates:
+            raise AutoOutreachServiceError(409, "no_eligible_authors", "Нет авторов, которым можно отправить аутрич")
+        if not snapshot.senders:
+            raise AutoOutreachServiceError(409, "telegram_account_required", "Нет авторизованных Telegram-аккаунтов в ротации")
+        async with self._db.async_session() as session:
+            async with session.begin():
+                await lock_user(session, user_id)
+                existing_id = await session.scalar(
+                    select(AutoOutreachJob.id).where(
+                        AutoOutreachJob.user_id == user_id,
+                        AutoOutreachJob.brand_id == brand_id,
+                        AutoOutreachJob.status.in_(("pending", "running")),
+                    ).limit(1)
+                )
+                if existing_id is not None:
+                    raise AutoOutreachServiceError(409, "outreach_already_running", "Для этого бренда уже выполняется рассылка")
+                selected_ids = [candidate.deal_id for candidate in snapshot.candidates]
+                job = AutoOutreachJob(
+                    user_id=user_id,
+                    brand_id=brand_id,
+                    deal_ids=selected_ids,
+                    message_keys=sorted({_message_key(text) for text in snapshot.previous_messages if text}),
+                    total_count=len(selected_ids),
+                )
+                session.add(job)
+                await session.flush()
+                await session.refresh(job)
+                return job
+
+    async def get_job(self, user_id: int, job_id: int) -> AutoOutreachJob:
+        async with self._db.async_session() as session:
+            job = await session.get(AutoOutreachJob, job_id)
+            if job is None or job.user_id != user_id:
+                raise AutoOutreachServiceError(404, "outreach_job_not_found", "Задание рассылки не найдено")
+            return job
+
+    async def process_next_job(self, batch_size: int = 20) -> bool:
+        """Process a resumable batch while holding a row lock against other workers."""
+        job_id: int | None = None
+        try:
+            async with self._db.async_session() as session:
+                async with session.begin():
+                    job = await session.scalar(
+                        select(AutoOutreachJob)
+                        .where(AutoOutreachJob.status.in_(("pending", "running")))
+                        .order_by(AutoOutreachJob.created_at.asc(), AutoOutreachJob.id.asc())
+                        .limit(1)
+                        .with_for_update(skip_locked=True)
+                    )
+                    if job is None:
+                        return False
+                    job_id = job.id
+                    job.status = "running"
+                    deal_ids = list(job.deal_ids)[job.position:job.position + batch_size]
+                    if not deal_ids:
+                        job.status = "completed"
+                        job.completed_at = datetime.now(timezone.utc)
+                        return True
+                    snapshot = await self._snapshot(job.user_id, job.brand_id, deal_ids, include_previous_messages=False)
+                    if not snapshot.senders:
+                        raise AutoOutreachServiceError(409, "telegram_account_required", "Нет доступных Telegram-аккаунтов")
+                    candidates = {candidate.deal_id: candidate for candidate in snapshot.candidates}
+                    used_messages = set(job.message_keys)
+                    for deal_id in deal_ids:
+                        candidate = candidates.get(deal_id)
+                        if candidate is None:
+                            job.skipped_count += 1
+                        else:
+                            try:
+                                text = await self._generate_unique_message(snapshot.brand, used_messages)
+                                used_messages.add(_message_key(text))
+                                result = await self._queue_candidate(job.user_id, candidate, text)
+                            except Exception:
+                                logger.exception("Background outreach generation failed job_id=%s deal_id=%s", job.id, deal_id)
+                                job.failed_count += 1
+                            else:
+                                if result.status == "queued":
+                                    job.queued_count += 1
+                                elif result.status == "skipped":
+                                    job.skipped_count += 1
+                                else:
+                                    job.failed_count += 1
+                        job.position += 1
+                    job.message_keys = sorted(used_messages)
+                    if job.position >= job.total_count:
+                        job.status = "completed"
+                        job.completed_at = datetime.now(timezone.utc)
+                    job.updated_at = datetime.now(timezone.utc)
+                    return True
+        except Exception as error:
+            logger.exception("Background outreach job failed job_id=%s", job_id)
+            if job_id is not None:
+                async with self._db.async_session() as session:
+                    async with session.begin():
+                        failed_job = await session.get(AutoOutreachJob, job_id)
+                        if failed_job is not None:
+                            failed_job.status = "failed"
+                            failed_job.error = str(error)[:1000]
+                            failed_job.updated_at = datetime.now(timezone.utc)
+            return True
+
     async def _generate_unique_message(self, brand: Brand, used_messages: set[str]) -> str:
         for _ in range(4):
             text = await self._generator.generate(brand)
@@ -178,7 +282,14 @@ class AutoOutreachService:
                 return text
         raise ValueError("DeepSeek could not generate a unique outreach message")
 
-    async def _snapshot(self, user_id: int, brand_id: int, deal_ids: list[int] | None = None) -> OutreachSnapshot:
+    async def _snapshot(
+        self,
+        user_id: int,
+        brand_id: int,
+        deal_ids: list[int] | None = None,
+        *,
+        include_previous_messages: bool = True,
+    ) -> OutreachSnapshot:
         async with self._db.async_session() as session:
             async with session.begin():
                 brand = await session.get(Brand, brand_id)
@@ -219,23 +330,28 @@ class AutoOutreachService:
                     .correlate(Deal)
                     .exists()
                 )
-                rows = (await session.execute(
+                deals_query = (
                     select(Deal, Account, outgoing, replied)
                     .join(Account, Account.id == Deal.account_id)
                     .where(Deal.user_id == user_id, Deal.stage == PRIMARY_CONTACT_STAGE)
                     .order_by(Deal.created_at.asc(), Deal.id.asc())
-                )).all()
-                previous_messages = frozenset(
-                    text for text in (await session.execute(
-                        select(CreatorMessage.text).where(
-                            CreatorMessage.user_id == user_id,
-                            CreatorMessage.sender_type == "user",
-                            func.lower(CreatorMessage.channel_type) == "telegram",
-                            CreatorMessage.text.is_not(None),
-                        )
-                    )).scalars().all()
-                    if text
                 )
+                if deal_ids:
+                    deals_query = deals_query.where(Deal.id.in_(deal_ids))
+                rows = (await session.execute(deals_query)).all()
+                previous_messages = frozenset()
+                if include_previous_messages:
+                    previous_messages = frozenset(
+                        text for text in (await session.execute(
+                            select(CreatorMessage.text).where(
+                                CreatorMessage.user_id == user_id,
+                                CreatorMessage.sender_type == "user",
+                                func.lower(CreatorMessage.channel_type) == "telegram",
+                                CreatorMessage.text.is_not(None),
+                            )
+                        )).scalars().all()
+                        if text
+                    )
 
                 selected_deal_ids = set(deal_ids) if deal_ids is not None else None
                 candidates: list[OutreachCandidate] = []

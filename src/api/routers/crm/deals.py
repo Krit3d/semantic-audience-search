@@ -18,6 +18,8 @@ from src.api.schemas import (
     DealItem,
     DealTaskItem,
     DealUpdateRequest,
+    ShortlistBulkMoveRequest,
+    ShortlistBulkMoveResponse,
 )
 from src.api.services.contact_resolver import ContactResolver
 from src.api.services.crm_client import TwentyCrmClient
@@ -28,6 +30,7 @@ from src.api.services.crm_helpers import (
     resolve_target_for_channel,
 )
 from src.api.services.communication_domain import (
+    OPEN_DEAL_STAGES,
     CommunicationServiceError,
     create_channel,
     ensure_active_thread,
@@ -61,6 +64,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/deals", tags=["CRM Deals"])
 
 FORBIDDEN_DEAL_FIELDS = {"id", "user_id", "account_id", "created_at"}
+SHORTLIST_DEAL_STAGE = 7
 
 
 def _deal_item(
@@ -300,6 +304,85 @@ async def create_deal(
     except Exception:
         logger.warning("Failed to update creator status in Twenty CRM", exc_info=True)
     return item
+
+
+@router.post("/from-shortlist", response_model=ShortlistBulkMoveResponse)
+async def move_shortlist_to_primary_contact(
+    payload: ShortlistBulkMoveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Database = Depends(get_db),
+) -> ShortlistBulkMoveResponse:
+    """Move the complete shortlist in one transaction without per-author requests."""
+    async with db.async_session() as session:
+        async with session.begin():
+            await lock_user(session, current_user.id)
+            brand = await session.get(Brand, payload.brand_id) if payload.brand_id is not None else None
+            if payload.brand_id is not None and (brand is None or brand.user_id != current_user.id):
+                raise HTTPException(status_code=404, detail="Бренд не найден")
+            rows = (await session.execute(
+                select(UserShortlist.account_id, Account.username, Account.title)
+                .join(Account, Account.id == UserShortlist.account_id)
+                .where(
+                    UserShortlist.user_id == current_user.id,
+                    UserShortlist.is_shortlisted.is_(True),
+                )
+                .order_by(UserShortlist.created_at.asc(), UserShortlist.account_id.asc())
+            )).all()
+            account_ids = [row.account_id for row in rows]
+            existing_deals = list((await session.execute(
+                select(Deal).where(
+                    Deal.user_id == current_user.id,
+                    Deal.account_id.in_(account_ids),
+                    Deal.stage.in_((*OPEN_DEAL_STAGES, SHORTLIST_DEAL_STAGE)),
+                )
+            )).scalars().all()) if account_ids else []
+            existing_by_account = {deal.account_id: deal for deal in existing_deals}
+            now = datetime.now(timezone.utc)
+            new_rows: list[dict[str, object]] = []
+            moved_count = 0
+            skipped_count = 0
+            for row in rows:
+                deal = existing_by_account.get(row.account_id)
+                if deal is not None and deal.stage == SHORTLIST_DEAL_STAGE:
+                    deal.stage = 1
+                    deal.brand_id = brand.id if brand is not None else deal.brand_id
+                    deal.brand_name = brand.name if brand is not None else deal.brand_name
+                    deal.updated_at = now
+                    moved_count += 1
+                elif deal is not None:
+                    skipped_count += 1
+                else:
+                    title = row.title or row.username or str(row.account_id)
+                    new_rows.append({
+                        "user_id": current_user.id,
+                        "account_id": row.account_id,
+                        "title": f"{title} · интеграция"[:255],
+                        "stage": 1,
+                        "budget": 0,
+                        "type": "Пост",
+                        "brand_id": brand.id if brand is not None else None,
+                        "brand_name": brand.name if brand is not None else None,
+                        "created_at": now,
+                        "updated_at": now,
+                    })
+            # Stay below PostgreSQL's 65,535-parameter limit for 30k rows.
+            for offset in range(0, len(new_rows), 1000):
+                await session.execute(pg_insert(Deal).values(new_rows[offset:offset + 1000]))
+            if account_ids:
+                await session.execute(
+                    update(UserShortlist)
+                    .where(
+                        UserShortlist.user_id == current_user.id,
+                        UserShortlist.account_id.in_(account_ids),
+                    )
+                    .values(is_shortlisted=False, updated_at=now)
+                )
+            return ShortlistBulkMoveResponse(
+                total=len(rows),
+                created_count=len(new_rows),
+                moved_count=moved_count,
+                skipped_count=skipped_count,
+            )
 
 
 @router.post("/{deal_id}/repeat", response_model=DealItem)

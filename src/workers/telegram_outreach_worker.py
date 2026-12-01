@@ -3,10 +3,12 @@ import json
 import logging
 import mimetypes
 import os
+import random
 import signal
 import sys
 import tempfile
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, cast
 
@@ -27,6 +29,15 @@ from telethon.network.connection.tcpintermediate import ConnectionTcpIntermediat
 from telethon.network.connection.tcpmtproxy import ConnectionTcpMTProxyRandomizedIntermediate
 from telethon.tl.types import DocumentAttributeFilename
 
+from src.api.services.auto_outreach import AutoOutreachService
+from src.api.services.outreach_policy import (
+    OutreachPolicy,
+    get_outreach_policy,
+    local_day_start_utc,
+    seconds_until_next_local_day,
+    seconds_until_next_window,
+    within_send_window,
+)
 from src.api.services.telegram_contact_metadata import get_verified_telegram_contacts
 from src.api.services.telegram_session_safety import (
     TelegramSessionCooldown,
@@ -55,6 +66,7 @@ class TelegramOutreachWorker:
         self.pool_sync_interval_s: float = 15.0
         self.last_pool_sync: float = 0.0
         self.cooldown_until: float = 0.0
+        self.deferred_senders: dict[int, float] = {}
         self.api_base_url: str = self.settings.api_base_url.rstrip("/")
         if not self.api_base_url:
             raise ValueError("API_BASE_URL must be configured in settings/.env for TelegramOutreachWorker")
@@ -446,6 +458,78 @@ class TelegramOutreachWorker:
             await session.commit()
             logger.info("Saved incoming Telegram message from @%s (id=%s) for account_id=%s", raw_username, sender_id, matched_account_id)
 
+    def _purge_deferred_senders(self) -> None:
+        now = asyncio.get_running_loop().time()
+        for account_id in [key for key, until in self.deferred_senders.items() if until <= now]:
+            self.deferred_senders.pop(account_id, None)
+
+    def _defer_sender(self, account_id: int, retry_after_s: float) -> None:
+        if retry_after_s <= 0:
+            return
+        self.deferred_senders[account_id] = max(
+            self.deferred_senders.get(account_id, 0.0),
+            asyncio.get_running_loop().time() + retry_after_s,
+        )
+
+    async def _delivery_retry_after(
+        self,
+        *,
+        sender_account_id: int,
+        user_id: int,
+        policy: OutreachPolicy,
+    ) -> float:
+        now = datetime.now(timezone.utc)
+        deferred_until = self.deferred_senders.get(sender_account_id)
+        if deferred_until is not None:
+            remaining = deferred_until - asyncio.get_running_loop().time()
+            if remaining > 0:
+                return remaining
+        if not within_send_window(policy, now):
+            return seconds_until_next_window(policy, now)
+        async with self.db.async_session() as session:
+            last_sent = await session.scalar(
+                select(func.max(CreatorMessage.created_at)).where(
+                    CreatorMessage.sender_account_id == sender_account_id,
+                    CreatorMessage.sender_type == "user",
+                    func.lower(CreatorMessage.channel_type) == "telegram",
+                    CreatorMessage.external_message_id.op("~")("^[0-9]+$"),
+                )
+            )
+            if policy.daily_message_limit is not None:
+                sent_today = await session.scalar(
+                    select(func.count(CreatorMessage.id)).where(
+                        CreatorMessage.sender_account_id == sender_account_id,
+                        CreatorMessage.sender_type == "user",
+                        func.lower(CreatorMessage.channel_type) == "telegram",
+                        CreatorMessage.external_message_id.op("~")("^[0-9]+$"),
+                        CreatorMessage.created_at >= local_day_start_utc(policy, now),
+                    )
+                )
+                if (sent_today or 0) >= policy.daily_message_limit:
+                    return max(seconds_until_next_local_day(policy, now), 60.0)
+        if last_sent is not None and policy.max_interval_seconds > 0:
+            interval = random.uniform(policy.min_interval_seconds, policy.max_interval_seconds)
+            elapsed = (now - last_sent).total_seconds()
+            return max(0.0, interval - elapsed)
+        return 0.0
+
+    async def _defer_message(self, message_id: int, sender_account_id: int, retry_after_s: float, reason: str) -> None:
+        self._defer_sender(sender_account_id, retry_after_s)
+        async with self.db.async_session() as session:
+            await session.execute(
+                update(CreatorMessage)
+                .where(CreatorMessage.id == message_id)
+                .values(external_message_id=None)
+            )
+            await session.commit()
+        logger.info(
+            "Telegram message deferred msg_id=%s sender_account_id=%s reason=%s retry_after_s=%.0f",
+            message_id,
+            sender_account_id,
+            reason,
+            retry_after_s,
+        )
+
     async def process_outbox_batch(self) -> int:
         if self.client is None and not self.clients:
             return 0
@@ -455,18 +539,26 @@ class TelegramOutreachWorker:
             return 0
 
         processed_count = 0
+        self._purge_deferred_senders()
+        deferred_ids = set(self.deferred_senders)
 
         async with self.db.async_session() as session:
+            conditions = [
+                CreatorMessage.channel_type == "telegram",
+                CreatorMessage.sender_type == "user",
+                CreatorMessage.external_message_id.is_(None),
+                CreatorMessage.channel_target.is_not(None),
+            ]
+            if deferred_ids:
+                conditions.append(or_(
+                    CreatorMessage.sender_account_id.is_(None),
+                    CreatorMessage.sender_account_id.notin_(deferred_ids),
+                ))
             stmt = (
                 select(CreatorMessage)
-                .where(
-                    CreatorMessage.channel_type == "telegram",
-                    CreatorMessage.sender_type == "user",
-                    CreatorMessage.external_message_id.is_(None),
-                    CreatorMessage.channel_target.is_not(None),
-                )
+                .where(*conditions)
                 .order_by(CreatorMessage.created_at.asc())
-                .limit(self.batch_size)
+                .limit(max(self.batch_size * 10, 100))
                 .with_for_update(skip_locked=True)
             )
             messages = list((await session.execute(stmt)).scalars().all())
@@ -498,6 +590,7 @@ class TelegramOutreachWorker:
                 m.external_message_id = "SENDING"
             await session.commit()
 
+        policies: dict[int, OutreachPolicy] = {}
         for task in tasks_data:
             msg_id = task["id"]
             target = task["target"]
@@ -505,6 +598,19 @@ class TelegramOutreachWorker:
             media_url = task["media_url"]
             media_name = task["media_name"]
             sender_account_id = task["sender_account_id"]
+            if sender_account_id is not None:
+                user_id = task["user_id"]
+                if user_id not in policies:
+                    async with self.db.async_session() as session:
+                        policies[user_id] = await get_outreach_policy(session, user_id)
+                retry_after_s = await self._delivery_retry_after(
+                    sender_account_id=sender_account_id,
+                    user_id=user_id,
+                    policy=policies[user_id],
+                )
+                if retry_after_s > 0:
+                    await self._defer_message(msg_id, sender_account_id, retry_after_s, "delivery_policy")
+                    continue
             client = self.clients.get(sender_account_id) if sender_account_id is not None else self.client
             safety = self.safeties.get(sender_account_id) if sender_account_id is not None else self.safety
             if client is None or safety is None or not client.is_connected():
@@ -600,6 +706,10 @@ class TelegramOutreachWorker:
                     await session.execute(update(CreatorMessage).where(CreatorMessage.id == msg_id).values(external_message_id=str(sent_id)))
                     await session.commit()
                 logger.info("Successfully sent message to %s and committed external_message_id=%s", target, sent_id)
+                if sender_account_id is not None:
+                    policy = policies[task["user_id"]]
+                    interval = random.uniform(policy.min_interval_seconds, policy.max_interval_seconds)
+                    self._defer_sender(sender_account_id, interval)
                 processed_count += 1
             except TelegramSessionCooldown as e:
                 async with self.db.async_session() as session:
@@ -673,11 +783,13 @@ async def main() -> None:
             signal.signal(s, lambda *_: _sig_handler())
 
     worker = TelegramOutreachWorker(db, settings, shutdown_event)
+    outreach_service = AutoOutreachService(db, settings)
     managed_found = await worker.sync_managed_sessions()
     initialized = bool(worker.clients) if managed_found else await worker.init_telethon()
 
     try:
         while not shutdown_event.is_set():
+            await outreach_service.process_next_job()
             now = asyncio.get_running_loop().time()
             if now - worker.last_pool_sync >= worker.pool_sync_interval_s:
                 managed_found = await worker.sync_managed_sessions()
@@ -712,6 +824,7 @@ async def main() -> None:
     finally:
         logger.info("Shutting down Telegram Outreach Worker gracefully...")
         await worker.close()
+        await outreach_service.close()
         await db.close()
         logger.info("Telegram Outreach Worker stopped.")
 

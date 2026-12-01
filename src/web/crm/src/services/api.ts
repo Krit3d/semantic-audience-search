@@ -254,6 +254,27 @@ export interface AutoOutreachPreview {
   accounts: AutoOutreachAccountItem[];
 }
 
+export interface AutoOutreachJob {
+  id: number;
+  status: 'pending' | 'running' | 'completed' | 'failed' | string;
+  position: number;
+  total_count: number;
+  queued_count: number;
+  skipped_count: number;
+  failed_count: number;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface ShortlistBulkMoveResult {
+  total: number;
+  created_count: number;
+  moved_count: number;
+  skipped_count: number;
+}
+
 export interface AutoOutreachResultItem {
   deal_id: number;
   account_id: number;
@@ -825,6 +846,13 @@ export const api = {
     });
   },
 
+  async moveShortlistToPrimaryContact(brandId?: number): Promise<ShortlistBulkMoveResult> {
+    return request<ShortlistBulkMoveResult>('/deals/from-shortlist', {
+      method: 'POST',
+      body: JSON.stringify({ brand_id: brandId ?? null }),
+    });
+  },
+
   async getDeal(dealId: number): Promise<DealItem> {
     return request<DealItem>(`/deals/${dealId}`);
   },
@@ -907,6 +935,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ brand_id: brandId, deal_ids: dealIds, confirmed: true }),
     });
+  },
+
+  async startAutoOutreachJob(brandId: number, dealIds: number[]): Promise<AutoOutreachJob> {
+    return request<AutoOutreachJob>('/outreach/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ brand_id: brandId, deal_ids: dealIds, confirmed: true }),
+    });
+  },
+
+  async getAutoOutreachJob(jobId: number): Promise<AutoOutreachJob> {
+    return request<AutoOutreachJob>(`/outreach/jobs/${jobId}`);
   },
 
   async getCreatorMessages(creatorId: string, channelType?: string): Promise<DealMessageItem[]> {

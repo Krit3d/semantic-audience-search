@@ -994,8 +994,8 @@ async def preview_creators_import(
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Файл слишком большой: максимум 5 МБ")
     rows = _parse_import_rows(file.filename or "import.csv", content)
-    if len(rows) > 500:
-        raise HTTPException(status_code=400, detail="Слишком много строк: максимум 500")
+    if len(rows) > 30_000:
+        raise HTTPException(status_code=400, detail="Слишком много строк: максимум 30 000")
     parsed: list[tuple[int, str, str | None]] = []
     seen: set[str] = set()
     items: list[CreatorImportPreviewItem] = []
@@ -1078,11 +1078,12 @@ async def commit_creators_import(
                 }
                 for account in accounts
             ]
-            await session.execute(
-                pg_insert(UserShortlist)
-                .values(rows)
-                .on_conflict_do_nothing(index_elements=["user_id", "account_id"])
-            )
+            for offset in range(0, len(rows), 1000):
+                await session.execute(
+                    pg_insert(UserShortlist)
+                    .values(rows[offset:offset + 1000])
+                    .on_conflict_do_nothing(index_elements=["user_id", "account_id"])
+                )
             await session.commit()
     tasks = [crm_client.upsert_creator(build_creator_payload(account, current_user.email)) for account in accounts]
     results = await asyncio.gather(*tasks, return_exceptions=True)

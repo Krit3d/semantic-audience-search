@@ -6,7 +6,7 @@ import type { Deal } from '../../data';
 import {
   api,
   type AutoOutreachPreview,
-  type AutoOutreachRunResult,
+  type AutoOutreachJob,
   type BrandItem,
   type DealItem,
   type ShortlistItem,
@@ -20,7 +20,7 @@ vi.mock('../../services/api', async () => {
       getShortlist: vi.fn(),
       getBrands: vi.fn(),
       previewAutoOutreach: vi.fn(),
-      runAutoOutreach: vi.fn(),
+      startAutoOutreachJob: vi.fn(),
       createDeal: vi.fn(),
       updateDeal: vi.fn(),
       removeFromShortlist: vi.fn(),
@@ -95,11 +95,18 @@ const preview: AutoOutreachPreview = {
   accounts: [{ id: 7, login: 'sender', brand_id: 5 }],
 };
 
-const runResult: AutoOutreachRunResult = {
+const runResult: AutoOutreachJob = {
+  id: 1,
+  status: 'completed',
+  position: 1,
+  total_count: 1,
   queued_count: 1,
   skipped_count: 0,
   failed_count: 0,
-  results: [],
+  error: null,
+  created_at: '2026-11-30T12:00:00Z',
+  updated_at: '2026-11-30T12:00:00Z',
+  completed_at: '2026-11-30T12:00:00Z',
 };
 
 function renderScreen(onFinished = vi.fn()) {
@@ -119,7 +126,7 @@ beforeEach(() => {
   mockedApi.getShortlist.mockResolvedValue([]);
   mockedApi.getBrands.mockResolvedValue([brand]);
   mockedApi.previewAutoOutreach.mockResolvedValue(preview);
-  mockedApi.runAutoOutreach.mockResolvedValue(runResult);
+  mockedApi.startAutoOutreachJob.mockResolvedValue(runResult);
 });
 
 describe('DealsScreen author navigation', () => {
@@ -160,18 +167,18 @@ describe('DealsScreen automatic outreach', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Автоаутрич' }));
     expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
-    expect(mockedApi.runAutoOutreach).not.toHaveBeenCalled();
+    expect(mockedApi.startAutoOutreachJob).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: /Luma/ }));
     expect(await screen.findByText('@sender')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Продолжить' }));
 
     expect(screen.getByText('Вы уверены, что хотите разослать приветственные сообщения?')).toBeInTheDocument();
-    expect(mockedApi.runAutoOutreach).not.toHaveBeenCalled();
+    expect(mockedApi.startAutoOutreachJob).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Подтвердить и отправить' }));
 
     expect(mockedApi.previewAutoOutreach).toHaveBeenCalledWith(5);
-    expect(mockedApi.runAutoOutreach).toHaveBeenCalledWith(5, [21]);
+    expect(mockedApi.startAutoOutreachJob).toHaveBeenCalledWith(5, [21]);
     expect(await screen.findByText('Обработка завершена')).toBeInTheDocument();
     expect(onFinished).toHaveBeenCalled();
   });

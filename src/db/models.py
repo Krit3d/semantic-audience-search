@@ -484,6 +484,11 @@ class User(Base):
         ForeignKey("subscription_plans.id", ondelete="SET NULL"),
         nullable=True,
     )
+    dialogs_monthly_limit_override: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="Per-user monthly dialog limit; NULL uses the subscription plan limit",
+    )
 
     plan: Mapped["SubscriptionPlan | None"] = relationship()
 
@@ -499,6 +504,25 @@ class User(Base):
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, email={self.email})>"
+
+
+class UserOutreachPolicy(Base):
+    """Flexible per-user delivery policy without adding columns for every new option."""
+
+    __tablename__ = "user_outreach_policies"
+
+    user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    policy: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
 
 
 class Deal(Base):
@@ -649,6 +673,30 @@ class CreatorMessage(Base):
     user: Mapped["User"] = relationship(back_populates="messages")
     account: Mapped["Account"] = relationship(back_populates="messages")
     deal: Mapped["Deal | None"] = relationship(back_populates="messages")
+
+
+class AutoOutreachJob(Base):
+    __tablename__ = "auto_outreach_jobs"
+    __table_args__ = (
+        Index("ix_auto_outreach_jobs_status_created", "status", "created_at"),
+        Index("ix_auto_outreach_jobs_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    brand_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("brands.id", ondelete="CASCADE"), nullable=False)
+    deal_ids: Mapped[list[int]] = mapped_column(JSONB, nullable=False)
+    message_keys: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    queued_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    skipped_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class UserShortlist(Base):

@@ -1,11 +1,11 @@
-import { useState } from 'react';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Send, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Loader2, Send, Sparkles, X } from 'lucide-react';
 import { Btn, Modal, useToast } from '../../components/ui';
 import {
   api,
   ApiError,
+  type AutoOutreachJob,
   type AutoOutreachPreview,
-  type AutoOutreachRunResult,
   type BrandItem,
 } from '../../services/api';
 
@@ -20,7 +20,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
   const [step, setStep] = useState<Step>('brand');
   const [brandId, setBrandId] = useState<number | null>(null);
   const [preview, setPreview] = useState<AutoOutreachPreview | null>(null);
-  const [result, setResult] = useState<AutoOutreachRunResult | null>(null);
+  const [result, setResult] = useState<AutoOutreachJob | null>(null);
   const [selectedDealIds, setSelectedDealIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -29,6 +29,24 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
   const close = () => {
     if (!submitting) onClose();
   };
+
+  useEffect(() => {
+    if (!result || (result.status !== 'pending' && result.status !== 'running')) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      api.getAutoOutreachJob(result.id).then(job => {
+        if (cancelled) return;
+        setResult(job);
+        if (job.status === 'completed') {
+          onFinished();
+          toast('ok', `Рассылка завершена: в очередь добавлено ${job.queued_count} сообщений`);
+        }
+      }).catch(cause => {
+        if (!cancelled) setError(cause instanceof ApiError ? cause.message : 'Не удалось обновить прогресс рассылки');
+      });
+    }, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [result?.id, result?.status]);
 
   const selectBrand = async (id: number) => {
     if (loading || submitting) return;
@@ -53,11 +71,11 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
     setSubmitting(true);
     setError('');
     try {
-      const response = await api.runAutoOutreach(brandId, Array.from(selectedDealIds));
+      const response = await api.startAutoOutreachJob(brandId, Array.from(selectedDealIds));
       setResult(response);
       setStep('result');
-      onFinished();
-      if (response.queued_count > 0) toast('ok', `В очередь добавлено сообщений: ${response.queued_count}`);
+      if (response.status === 'completed') onFinished();
+      toast('ok', `Фоновая рассылка запущена для ${response.total_count} авторов`);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : 'Не удалось запустить автоматическую рассылку');
     } finally {
@@ -79,7 +97,7 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
           <p className="text-[12.5px] font-medium text-gray-500 mt-1">
             {step === 'brand' && 'Выберите бренд, от лица которого DeepSeek подготовит приветственные сообщения.'}
             {step === 'confirm' && 'Проверьте параметры перед постановкой сообщений в очередь.'}
-            {step === 'result' && 'Рассылка обработана.'}
+            {step === 'result' && (result?.status === 'completed' ? 'Рассылка завершена.' : 'Рассылка выполняется в фоне. Окно можно закрыть.')}
           </p>
         </div>
         <button type="button" onClick={close} disabled={submitting} aria-label="Закрыть"
@@ -213,25 +231,21 @@ export default function AutoOutreachModal({ brands, onClose, onFinished }: {
 
         {step === 'result' && result && (
           <div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-4 flex items-start gap-3">
-              <CheckCircle2 size={21} className="text-emerald-600 shrink-0" />
-              <div>
-                <h4 className="text-[14px] font-bold text-emerald-900">Обработка завершена</h4>
+            <div className={`rounded-xl border px-4 py-4 flex items-start gap-3 ${result.status === 'failed' ? 'border-red-200 bg-red-50' : 'border-emerald-200 bg-emerald-50'}`}>
+              {result.status === 'completed' ? <CheckCircle2 size={21} className="text-emerald-600 shrink-0" /> : <Loader2 size={21} className="text-emerald-600 shrink-0 animate-spin" />}
+              <div className="w-full">
+                <h4 className="text-[14px] font-bold text-emerald-900">
+                  {result.status === 'completed' ? 'Обработка завершена' : result.status === 'failed' ? 'Обработка остановлена' : 'Выполняется фоновая рассылка'}
+                </h4>
                 <p className="text-[12.5px] font-medium text-emerald-800 mt-1">
-                  В очередь: {result.queued_count} · пропущено: {result.skipped_count} · с ошибкой: {result.failed_count}
+                  Обработано: {result.position} из {result.total_count} · в очередь: {result.queued_count} · пропущено: {result.skipped_count} · с ошибкой: {result.failed_count}
                 </p>
+                <div className="mt-3 h-2 rounded-full bg-white/80 overflow-hidden">
+                  <div className="h-full bg-emerald-500 transition-all" style={{ width: `${result.total_count ? Math.min(100, result.position / result.total_count * 100) : 0}%` }} />
+                </div>
+                {result.error && <p className="mt-2 text-[12px] font-medium text-red-700">{result.error}</p>}
               </div>
             </div>
-            {result.results.filter(item => item.status !== 'queued').length > 0 && (
-              <div className="mt-4 rounded-xl border border-gray-200 max-h-[220px] overflow-y-auto divide-y divide-gray-100">
-                {result.results.filter(item => item.status !== 'queued').map(item => (
-                  <div key={item.deal_id} className="px-3.5 py-2.5">
-                    <div className="text-[12.5px] font-bold text-gray-800">{item.author_handle}</div>
-                    <div className="text-[11.5px] font-medium text-gray-500 mt-0.5">{item.error ?? item.status}</div>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
 

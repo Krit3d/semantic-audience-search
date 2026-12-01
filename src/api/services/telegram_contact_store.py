@@ -1,7 +1,8 @@
 """Crash-safe SQLite staging, cache and work leases for Telegram contacts.
 
-No Telethon access_hash is persisted here: those values are session-specific.
-SQLite WAL permits independent worker processes; short IMMEDIATE transactions
+Telethon access hashes are persisted only in the session-scoped resolve cache
+and are never shared across accounts. SQLite WAL permits independent worker
+processes; short IMMEDIATE transactions
 make account and validation claims atomic.
 """
 
@@ -94,6 +95,17 @@ class TelegramContactStore:
                     telegram_id INTEGER,
                     username TEXT,
                     updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS session_entity_cache (
+                    session_name TEXT NOT NULL,
+                    handle TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    telegram_id INTEGER,
+                    username TEXT,
+                    access_hash INTEGER,
+                    broadcast INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(session_name, handle)
                 );
                 CREATE TABLE IF NOT EXISTS channel_descriptions (
                     handle TEXT PRIMARY KEY,
@@ -278,6 +290,40 @@ class TelegramContactStore:
         if row is None or self.clock() - float(row["updated_at"]) > max_age_seconds:
             return None
         return dict(row)
+
+    def cache_session_entity(
+        self,
+        session_name: str,
+        handle: str,
+        kind: str,
+        telegram_id: int | None,
+        username: str | None,
+        access_hash: int | None,
+        *,
+        broadcast: bool = False,
+    ) -> None:
+        """Persist one session's resolution forever; hashes never cross sessions."""
+        with self._connect() as connection:
+            connection.execute("""
+                INSERT INTO session_entity_cache(
+                    session_name, handle, kind, telegram_id, username,
+                    access_hash, broadcast, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_name, handle) DO UPDATE SET
+                    kind=excluded.kind, telegram_id=excluded.telegram_id,
+                    username=excluded.username, access_hash=excluded.access_hash,
+                    broadcast=excluded.broadcast, updated_at=excluded.updated_at
+            """, (
+                session_name, handle.lower(), kind, telegram_id, username,
+                access_hash, int(broadcast), self.clock(),
+            ))
+
+    def cached_session_entity(self, session_name: str, handle: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute("""
+                SELECT * FROM session_entity_cache WHERE session_name=? AND handle=?
+            """, (session_name, handle.lower())).fetchone()
+        return dict(row) if row is not None else None
 
     def put_descriptions(self, descriptions: list[dict[str, Any]]) -> None:
         rows = [(

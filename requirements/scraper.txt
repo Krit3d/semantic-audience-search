@@ -1,4 +1,6 @@
 -r base.txt
 Telethon==1.43.1
+telethon-floodgate==0.1.12
 python-socks==2.8.1
 opentele==1.15.1
+openai>=1.50.0,<2.0.0

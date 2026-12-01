@@ -183,3 +183,44 @@ async def test_saved_channel_description_is_used_before_full_channel(tmp_path) -
     assert results[0].best_score == 90
     assert client.full_calls == 0
     assert client.history_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_same_session_never_resolves_same_profile_after_restart(tmp_path) -> None:
+    store = TelegramContactStore(tmp_path / "pipeline.sqlite3")
+    client = FakeClient(_channel(), _user(), _full(""))
+    seed = TelegramSeed("direct_contact", "instagram_biography")
+
+    first = StagedTelegramChannelDiscovery(client, delay_s=0, store=store, session_name="one.session")
+    await first.discover([seed])
+    second = StagedTelegramChannelDiscovery(client, delay_s=0, store=store, session_name="one.session")
+    await second.discover([seed])
+
+    assert client.resolve_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_session_channel_cache_restores_hash_without_cross_session_reuse(tmp_path) -> None:
+    store = TelegramContactStore(tmp_path / "pipeline.sqlite3")
+    client = FakeClient(_channel(), _user(), _full(""))
+
+    first = StagedTelegramChannelDiscovery(client, delay_s=0, store=store, session_name="one.session")
+    await first._resolve("author_channel")
+    restored = StagedTelegramChannelDiscovery(client, delay_s=0, store=store, session_name="one.session")
+    entity = await restored._resolve("author_channel")
+    other = StagedTelegramChannelDiscovery(client, delay_s=0, store=store, session_name="two.session")
+    await other._resolve("author_channel")
+
+    assert isinstance(entity, Channel) and entity.access_hash == 1000
+    assert client.resolve_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_negative_session_resolution_survives_restart(tmp_path) -> None:
+    store = TelegramContactStore(tmp_path / "pipeline.sqlite3")
+    store.cache_session_entity("one.session", "missing", "invalid", None, None, None)
+    client = FakeClient(_channel(), _user(), _full(""))
+    discovery = StagedTelegramChannelDiscovery(client, delay_s=0, store=store, session_name="one.session")
+
+    assert await discovery._resolve("missing") is None
+    assert client.resolve_calls == 0

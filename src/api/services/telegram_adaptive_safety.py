@@ -84,8 +84,15 @@ class AdaptiveTelegramSessionSafety(RollingTelegramSessionSafety):
         state = self._method_state(method, self.clock())
         pace = self._pace_multiplier(method)
         if method == "resolve":
-            hourly = int(state.get("hourly_ceiling", self.max_resolve_hourly_limit))
-            daily = int(state.get("daily_ceiling", self.max_resolve_daily_limit))
+            # Persisted recovery ceilings may never exceed the currently configured cap.
+            hourly = min(
+                self.max_resolve_hourly_limit,
+                int(state.get("hourly_ceiling", self.max_resolve_hourly_limit)),
+            )
+            daily = min(
+                self.max_resolve_daily_limit,
+                int(state.get("daily_ceiling", self.max_resolve_daily_limit)),
+            )
         else:
             hourly = int(state.get(
                 "hourly_ceiling",

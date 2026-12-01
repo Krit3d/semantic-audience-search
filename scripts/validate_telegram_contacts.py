@@ -25,6 +25,7 @@ from telethon.network.connection.tcpintermediate import ConnectionTcpIntermediat
 from telethon.network.connection.tcpmtproxy import ConnectionTcpMTProxyRandomizedIntermediate
 from telethon.tl.types import User
 
+from src.api.services.telegram_entity_cache import cache_session_entity, entity_from_cache
 from src.api.services.telegram_entity_classifier import TelegramEntityKind, classify_telethon_entity
 from src.api.services.telegram_session_safety import TelegramSessionCooldown, TelegramSessionSafety
 from src.config.config import load_settings
@@ -110,10 +111,27 @@ def _completed(path: Path, session_name: str) -> set[tuple[str, str]]:
         }
 
 
-async def _inspect(client: TelegramClient, safety: TelegramSessionSafety, candidate: dict[str, Any]) -> tuple[str, str, str]:
-    try:
-        entity = await safety.call(client.get_entity, candidate["username"], method="resolve")
-    except (UsernameNotOccupiedError, UsernameInvalidError, ValueError):
+async def _inspect(
+    client: TelegramClient,
+    safety: TelegramSessionSafety,
+    candidate: dict[str, Any],
+    *,
+    store: Any = None,
+    session_name: str = "",
+) -> tuple[str, str, str]:
+    cached = store.cached_session_entity(session_name, candidate["username"]) if store is not None and session_name else None
+    if cached is not None:
+        entity = entity_from_cache(cached)
+    else:
+        try:
+            entity = await safety.call(client.get_entity, candidate["username"], method="resolve")
+        except (UsernameNotOccupiedError, UsernameInvalidError, ValueError):
+            if store is not None and session_name:
+                cache_session_entity(store, session_name, candidate["username"], None)
+            return "rejected", "invalid", "username_not_found"
+        if store is not None and session_name:
+            cache_session_entity(store, session_name, candidate["username"], entity)
+    if entity is None:
         return "rejected", "invalid", "username_not_found"
     if not isinstance(entity, User):
         return "rejected", classify_telethon_entity(entity).kind.value, "not_a_personal_user"

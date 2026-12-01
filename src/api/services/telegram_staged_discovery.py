@@ -19,6 +19,7 @@ from src.api.services.telegram_channel_discovery import (
     _TextSource,
 )
 from src.api.services.telegram_contact_store import TelegramContactStore
+from src.api.services.telegram_entity_cache import cache_session_entity, entity_from_cache
 from src.parser.creators.core.contacts import is_valid_telegram_handle
 
 
@@ -28,11 +29,13 @@ class StagedTelegramChannelDiscovery(TelegramChannelDiscovery):
     def __init__(
         self, *args: Any,
         store: TelegramContactStore | None = None,
+        session_name: str | None = None,
         cache_ttl_seconds: float = 7 * 86400,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.store = store
+        self.session_name = session_name
         self.cache_ttl_seconds = cache_ttl_seconds
 
     @staticmethod
@@ -48,6 +51,10 @@ class StagedTelegramChannelDiscovery(TelegramChannelDiscovery):
 
     async def _resolve(self, handle: str) -> Any | None:
         key = handle.lower()
+        if key not in self._entity_cache and self.store is not None and self.session_name:
+            cached = self.store.cached_session_entity(self.session_name, key)
+            if cached is not None:
+                self._entity_cache[key] = entity_from_cache(cached)
         if key not in self._entity_cache and self.store is not None:
             cached = self.store.cached_entity(key, max_age_seconds=self.cache_ttl_seconds)
             if cached is not None:
@@ -64,6 +71,8 @@ class StagedTelegramChannelDiscovery(TelegramChannelDiscovery):
                 self.store.cache_entity(key, "invalid", None, None)
             elif isinstance(entity, User):
                 self.store.cache_entity(key, "user", int(entity.id), entity.username.lower() if entity.username else key)
+            if self.session_name:
+                cache_session_entity(self.store, self.session_name, key, entity)
         return entity
 
     @staticmethod

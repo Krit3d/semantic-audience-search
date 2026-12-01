@@ -136,3 +136,19 @@ async def test_success_and_error_metrics_are_method_scoped(tmp_path: Path) -> No
     assert state["error_count"] == 1
     assert state["method_requests"]["history"]["success_count"] == 1
     assert state["method_requests"]["resolve"]["error_count"] == 1
+
+
+def test_persisted_recovery_never_exceeds_configured_resolve_caps(tmp_path: Path) -> None:
+    clock = [1000.0]
+    safety = _safety(
+        tmp_path, clock, resolve_hourly_limit=10, resolve_daily_limit=100,
+        total_daily_limit=300,
+    )
+    resolve = safety._method_state("resolve", clock[0])
+    resolve["hourly_ceiling"] = 30
+    resolve["daily_ceiling"] = 200
+
+    policy = safety._method_policy("resolve")
+
+    assert policy["hourly_limit"] == 10
+    assert policy["daily_limit"] == 100

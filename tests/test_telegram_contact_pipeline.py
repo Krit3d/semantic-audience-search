@@ -118,3 +118,19 @@ async def test_validation_uses_only_independent_profile_resolve() -> None:
     assert status == "session_profile_verified"
     assert safety.methods == ["resolve"]
     assert client.full_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_validation_uses_same_session_cache_instead_of_resolving(tmp_path: Path) -> None:
+    store = TelegramContactStore(tmp_path / "pipeline.sqlite3")
+    store.cache_session_entity("one.session", "direct_user", "user", 20, "direct_user", 200)
+    client = FakeClient(None)
+    safety = FakeSafety()
+    candidate = {"telegram_id": "20", "username": "direct_user"}
+
+    status, _, _ = await _inspect(
+        client, safety, candidate, store=store, session_name="one.session",
+    )
+
+    assert status == "session_profile_verified"
+    assert safety.methods == []

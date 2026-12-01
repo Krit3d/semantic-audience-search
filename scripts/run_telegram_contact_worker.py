@@ -29,6 +29,7 @@ from scripts.validate_telegram_contacts import _inspect
 from src.api.services.telegram_channel_discovery import TelegramSeed
 from src.api.services.telegram_adaptive_safety import AdaptiveTelegramSessionSafety
 from src.api.services.telegram_contact_store import TelegramContactStore
+from src.api.services.telegram_floodgate import TelegramFloodgate
 from src.api.services.telegram_pool_safety import TelegramPoolSafety
 from src.api.services.telegram_rolling_safety import RollingTelegramSessionSafety
 from src.api.services.telegram_session_safety import TelegramSessionCooldown
@@ -105,7 +106,9 @@ async def _validate(client: TelegramClient, safety: RollingTelegramSessionSafety
         "evidence": json.loads(contact["evidence_json"]),
     }
     try:
-        status, entity_type, reason = await _inspect(client, safety, candidate)
+        status, entity_type, reason = await _inspect(
+            client, safety, candidate, store=store, session_name=session_name,
+        )
         store.complete_validation(contact, session_name, status, entity_type, reason)
         logger.info(
             "Validation account=%s telegram_id=%s status=%s reason=%s",
@@ -161,15 +164,22 @@ async def run(args: argparse.Namespace) -> int:
 
     store = TelegramContactStore(args.store)
     client = _client(session_file, config, proxy_url)
+    session_name = session_file.name
+    floodgate = TelegramFloodgate(
+        client, session_file,
+        resolve_max_calls=args.floodgate_resolve_max_calls,
+        resolve_window_s=args.floodgate_resolve_window,
+        resolve_hourly_limit=args.floodgate_resolve_hourly_limit,
+        resolve_jitter_s=args.floodgate_resolve_jitter,
+    ) if args.floodgate else None
     safety = _build_safety(session_file, args)
     safety.acquire()
     discovery = StagedTelegramChannelDiscovery(
         client, post_limit=args.post_limit, max_channels=args.max_channels,
         max_depth=args.max_depth, delay_s=args.delay, safety=safety,
         include_admins=False, include_discussions=False,
-        store=store, cache_ttl_seconds=args.cache_ttl,
+        store=store, session_name=session_name, cache_ttl_seconds=args.cache_ttl,
     )
-    session_name = session_file.name
     processed = 0
     validations = 0
     try:
@@ -224,6 +234,8 @@ async def run(args: argparse.Namespace) -> int:
                     break
                 await asyncio.sleep(args.idle_sleep)
     finally:
+        if floodgate is not None:
+            floodgate.close()
         if client.is_connected():
             await cast(Awaitable[None], client.disconnect())
         safety.close()
@@ -255,6 +267,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--adaptive-total-daily-limit", type=int, default=200)
     parser.add_argument("--adaptive-resolve-hourly-limit", type=int, default=4)
     parser.add_argument("--adaptive-resolve-daily-limit", type=int, default=80)
+    parser.add_argument("--floodgate", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--floodgate-resolve-max-calls", type=int, default=20)
+    parser.add_argument("--floodgate-resolve-window", type=float, default=60.0)
+    parser.add_argument("--floodgate-resolve-hourly-limit", type=int, default=60)
+    parser.add_argument("--floodgate-resolve-jitter", type=float, default=5.0)
     parser.add_argument("--cache-ttl", type=float, default=30 * 86400)
     parser.add_argument("--max-channels", type=int, default=5)
     parser.add_argument("--max-depth", type=int, default=1)

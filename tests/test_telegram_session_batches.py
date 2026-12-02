@@ -12,9 +12,10 @@ def test_all_twelve_sessions_have_distinct_named_runnable_batches() -> None:
 
     assert [batch["name"] for batch in batches] == [
         "canary_floodgate", "balanced_floodgate", "adaptive_control", "conservative_floodgate",
+        "expansion20_floodgate",
     ]
     assert len(members) == len(set(members)) == 12
-    assert [len(batch["sessions"]) for batch in batches] == [2, 5, 3, 2]
+    assert [len(batch["sessions"]) for batch in batches] == [2, 5, 3, 2, 0]
     assert "--floodgate" in batches[2]["worker_args"]
     for index in (0, 1, 3):
         assert "--floodgate" in batches[index]["worker_args"]
@@ -23,7 +24,7 @@ def test_all_twelve_sessions_have_distinct_named_runnable_batches() -> None:
 def test_all_selects_four_batches_and_twelve_sessions() -> None:
     batches = build_batches([Path(f"{index:02d}.session") for index in range(12)])
     selected = _selected(batches, "all")
-    assert len(selected) == 4
+    assert len(selected) == 5
     assert sum(len(batch["sessions"]) for batch in selected) == 12
 
 
@@ -52,8 +53,30 @@ def test_single_batch_selection_still_works() -> None:
 
 
 def test_refuses_partial_or_oversized_pool() -> None:
-    with pytest.raises(ValueError, match="exactly 12"):
+    with pytest.raises(ValueError, match="between 12 and 30"):
         build_batches([Path("only.session")])
+    with pytest.raises(ValueError, match="between 12 and 30"):
+        build_batches([Path(f"{index:02d}.session") for index in range(31)])
+
+
+def test_expands_existing_twelve_to_thirty_without_reassignment() -> None:
+    previous = [
+        {"name": "canary_floodgate", "sessions": ["00.session", "01.session"]},
+        {"name": "balanced_floodgate", "sessions": [f"{i:02d}.session" for i in range(2, 7)]},
+        {"name": "adaptive_control", "sessions": [f"{i:02d}.session" for i in range(7, 10)]},
+        {"name": "conservative_floodgate", "sessions": ["10.session", "11.session"]},
+    ]
+    batches = build_batches([Path(f"{i:02d}.session") for i in range(30)], previous)
+    expansion = batches[-1]
+
+    assert expansion["name"] == "expansion20_floodgate"
+    assert expansion["sessions"] == [f"{i:02d}.session" for i in range(12, 30)]
+    assert expansion["worker_args"][
+        expansion["worker_args"].index("--adaptive-resolve-hourly-limit") + 1
+    ] == "20"
+    for batch in batches[:-1]:
+        original = next(item for item in previous if item["name"] == batch["name"])
+        assert batch["sessions"] == original["sessions"]
 
 
 def test_active_selects_all_twelve_for_boundary_test() -> None:
@@ -61,7 +84,7 @@ def test_active_selects_all_twelve_for_boundary_test() -> None:
 
     batches = build_batches([Path(f"{index:02d}.session") for index in range(12)])
     selected = _selected(batches, "active")
-    assert len(selected) == 4
+    assert len(selected) == 5
     assert sum(len(batch["sessions"]) for batch in selected) == 12
     continuous = _execution_args(selected[0], True)
     assert "--once" not in continuous

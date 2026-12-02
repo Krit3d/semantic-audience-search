@@ -31,6 +31,7 @@ _BATCH_SPECS = (
     )),
     ("adaptive_control", 3, _BOUNDARY20_ARGS),
     ("conservative_floodgate", 2, _BOUNDARY20_ARGS),
+    ("expansion20_floodgate", 18, _BOUNDARY20_ARGS),
 )
 
 
@@ -50,10 +51,11 @@ def _load_session_overrides(pool: Path) -> dict[str, dict[str, str]]:
 def build_batches(
     session_files: list[Path], previous_batches: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    expected = sum(spec[1] for spec in _BATCH_SPECS)
+    capacity = sum(spec[1] for spec in _BATCH_SPECS)
+    minimum = sum(spec[1] for spec in _BATCH_SPECS if spec[0] != "expansion20_floodgate")
     files = sorted(session_files, key=lambda path: path.name)
-    if len(files) != expected:
-        raise ValueError(f"Expected exactly {expected} sessions, found {len(files)}")
+    if not minimum <= len(files) <= capacity:
+        raise ValueError(f"Expected between {minimum} and {capacity} sessions, found {len(files)}")
     by_name = {path.name: path for path in files}
     previous = {
         str(batch["name"]): [str(name) for name in batch.get("sessions", [])]

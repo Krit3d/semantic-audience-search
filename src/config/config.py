@@ -178,6 +178,10 @@ class Settings(BaseSettings):
         default=Path("sessions/outreach"),
         description="Directory for persistent per-account Telegram outreach sessions",
     )
+    telegram_contact_pipeline_store: Path = Field(
+        default=Path("var/lib/telegram-contact-pipeline/pipeline.sqlite3"),
+        description="SQLite store for session-scoped Telegram peer resolution",
+    )
     posts_limit: int = Field(
         default=10,
         description="Maximum number of posts to fetch per channel",

@@ -24,10 +24,9 @@ from telethon.errors import (
     UsernameNotOccupiedError,
     UserPrivacyRestrictedError,
 )
-from telethon.hints import EntityLike
 from telethon.network.connection.tcpintermediate import ConnectionTcpIntermediate
 from telethon.network.connection.tcpmtproxy import ConnectionTcpMTProxyRandomizedIntermediate
-from telethon.tl.types import DocumentAttributeFilename
+from telethon.tl.types import DocumentAttributeFilename, InputPeerUser, User as TelegramUser
 
 from src.api.services.auto_outreach import AutoOutreachService
 from src.api.services.outreach_policy import (
@@ -39,6 +38,8 @@ from src.api.services.outreach_policy import (
     within_send_window,
 )
 from src.api.services.telegram_contact_metadata import get_verified_telegram_contacts
+from src.api.services.telegram_contact_store import TelegramContactStore
+from src.api.services.telegram_entity_cache import cache_session_entity, entity_from_cache
 from src.api.services.telegram_session_safety import (
     TelegramSessionCooldown,
     TelegramSessionSafety,
@@ -49,6 +50,42 @@ from src.db.models import Account, CreatorMessage, SenderAccount, User
 from src.utils.proxy import build_telethon_proxy
 
 logger = logging.getLogger("telegram_outreach")
+
+
+def _input_peer_from_entity(entity: Any, contact: dict[str, Any]) -> InputPeerUser:
+    """Build a peer only when the entity still matches the verified contact."""
+    expected_id = int(contact["telegram_id"])
+    expected_username = str(contact["username"]).casefold()
+    if not isinstance(entity, TelegramUser):
+        raise ValueError("Verified Telegram target is not a personal user")
+    if int(entity.id) != expected_id:
+        raise ValueError("Resolved Telegram user id does not match the verified contact")
+    if (entity.username or "").casefold() != expected_username:
+        raise ValueError("Resolved Telegram username does not match the verified contact")
+    if not isinstance(entity.access_hash, int):
+        raise ValueError("Resolved Telegram user has no access hash")
+    return InputPeerUser(user_id=expected_id, access_hash=entity.access_hash)
+
+
+async def _verified_input_peer(
+    client: TelegramClient,
+    safety: TelegramSessionSafety,
+    store: TelegramContactStore,
+    session_name: str,
+    contact: dict[str, Any],
+) -> InputPeerUser:
+    """Reuse a session-owned peer and resolve a missing entry at most once."""
+    username = str(contact["username"])
+    cached = store.cached_session_entity(session_name, username)
+    if cached is not None:
+        return _input_peer_from_entity(entity_from_cache(cached), contact)
+    try:
+        entity = await safety.call(client.get_entity, username, method="resolve")
+    except (UsernameNotOccupiedError, UsernameInvalidError, ValueError):
+        cache_session_entity(store, session_name, username, None)
+        raise
+    cache_session_entity(store, session_name, username, entity)
+    return _input_peer_from_entity(entity, contact)
 
 
 class TelegramOutreachWorker:
@@ -67,6 +104,13 @@ class TelegramOutreachWorker:
         self.last_pool_sync: float = 0.0
         self.cooldown_until: float = 0.0
         self.deferred_senders: dict[int, float] = {}
+        self.contact_store_path = Path(getattr(
+            settings,
+            "telegram_contact_pipeline_store",
+            Path("var/lib/telegram-contact-pipeline/pipeline.sqlite3"),
+        ))
+        self.contact_store: TelegramContactStore | None = None
+        self.legacy_session_name: str | None = None
         self.api_base_url: str = self.settings.api_base_url.rstrip("/")
         if not self.api_base_url:
             raise ValueError("API_BASE_URL must be configured in settings/.env for TelegramOutreachWorker")
@@ -78,6 +122,18 @@ class TelegramOutreachWorker:
     def _managed_session_paths(self, account_id: int) -> tuple[Path, Path]:
         stem = self._managed_session_dir() / f"telegram_{account_id}"
         return stem.with_suffix(".session"), stem.with_suffix(".json")
+
+    def _pipeline_store(self) -> TelegramContactStore:
+        if self.contact_store is None:
+            self.contact_store = TelegramContactStore(self.contact_store_path)
+        return self.contact_store
+
+    def _sender_session_name(self, sender_account_id: int | None) -> str:
+        if sender_account_id is not None:
+            return self._managed_session_paths(sender_account_id)[0].name
+        if self.legacy_session_name is None:
+            raise RuntimeError("Legacy Telegram session name is not initialized")
+        return self.legacy_session_name
 
     async def _disconnect_managed(self, account_id: int) -> None:
         client = self.clients.pop(account_id, None)
@@ -204,6 +260,7 @@ class TelegramOutreachWorker:
             return False
 
         session_path, json_config_path = found
+        self.legacy_session_name = session_path.name
         logger.info("Found session file: %s (config: %s)", session_path.name, json_config_path.name if json_config_path else None)
 
         proxy_url: str | None = self.settings.proxy_url
@@ -626,12 +683,11 @@ class TelegramOutreachWorker:
                     await session.commit()
                 processed_count += 1
                 continue
-            verified_targets = {
-                item["username"].casefold() for item in verified_map.get(task["account_id"], [])
-            } | {
-                item["telegram_id"] for item in verified_map.get(task["account_id"], [])
-            }
-            if target.casefold() not in verified_targets:
+            verified_contact = next((
+                item for item in verified_map.get(task["account_id"], [])
+                if target.casefold() in {item["username"].casefold(), item["telegram_id"]}
+            ), None)
+            if verified_contact is None:
                 async with self.db.async_session() as session:
                     await session.execute(update(CreatorMessage).where(CreatorMessage.id == msg_id).values(external_message_id="FAILED:UNVERIFIED_TARGET"))
                     await session.commit()
@@ -639,11 +695,13 @@ class TelegramOutreachWorker:
                 continue
 
             try:
-                if target.isdigit() or (target.startswith("-") and target[1:].isdigit()):
-                    entity_key: EntityLike = int(target)
-                else:
-                    entity_key = target
-                entity = cast(EntityLike, await safety.call(client.get_entity, entity_key))
+                entity = await _verified_input_peer(
+                    client,
+                    safety,
+                    self._pipeline_store(),
+                    self._sender_session_name(sender_account_id),
+                    verified_contact,
+                )
                 if media_url:
                     file_path, is_temp = await self._resolve_outbox_file(media_url)
                     if file_path is None:

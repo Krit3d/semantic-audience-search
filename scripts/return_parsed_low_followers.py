@@ -25,7 +25,8 @@ async def main() -> None:
                 result = await session.execute(text("""
                     WITH selected AS (
                         SELECT id FROM accounts
-                        WHERE platform = 'INSTAGRAM' AND status = 'parsed'
+                        WHERE platform = 'INSTAGRAM'
+                          AND status IN ('business', 'parsed', 'failed', 'processing', 'community', 'invalid', 'manual', 'without_transcription')
                           AND subscribers_count BETWEEN 1 AND 5000
                         ORDER BY id
                         LIMIT :limit

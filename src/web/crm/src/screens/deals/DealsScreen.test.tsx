@@ -25,6 +25,10 @@ vi.mock('../../services/api', async () => {
       updateDeal: vi.fn(),
       removeFromShortlist: vi.fn(),
       repeatDeal: vi.fn(),
+      moveVerifiedTelegramToPrimaryContact: vi.fn(),
+      addVerifiedTelegramToShortlist: vi.fn(),
+      moveShortlistToPrimaryContact: vi.fn(),
+      movePrimaryContactToShortlist: vi.fn(),
     },
   };
 });
@@ -111,6 +115,7 @@ const runResult: AutoOutreachJob = {
 
 function renderScreen(onFinished = vi.fn()) {
   render(<DealsScreen
+    isAdmin={true}
     deals={[deal]}
     dealsStatus="ready"
     onRetryDeals={onFinished}
@@ -230,6 +235,7 @@ function dealItem(source: Deal, stage = source.stage): DealItem {
 
 function renderCustomDeal(currentDeal: Deal | null, setDeals = vi.fn(), onOpenComms = vi.fn()) {
   render(<DealsScreen
+    isAdmin={true}
     deals={currentDeal ? [currentDeal] : []}
     dealsStatus="ready"
     onRetryDeals={vi.fn()}
@@ -281,6 +287,7 @@ describe('DealsScreen card actions', () => {
       type: 'Пост',
     });
     expect(mockedApi.updateDeal).not.toHaveBeenCalled();
+    expect(mockedApi.removeFromShortlist).toHaveBeenCalledWith('31');
     expect(onOpenComms).toHaveBeenCalledWith('31');
   });
 
@@ -342,3 +349,155 @@ describe('DealsScreen kanban scrolling', () => {
     expect(notPrevented).toBe(true);
     expect(board.scrollLeft).toBe(100);
   });
+
+
+describe('DealsScreen verified Telegram bulk move', () => {
+  it('confirms and moves all verified Telegram authors without sending messages', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mockedApi.moveVerifiedTelegramToPrimaryContact.mockResolvedValue({
+      total: 3,
+      created_count: 2,
+      moved_count: 1,
+      skipped_count: 0,
+    });
+    renderCustomDeal(deal);
+
+    await user.click(await screen.findByRole('button', { name: 'Все с Telegram → Первичный контакт' }));
+
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('сообщения отправлены не будут'));
+    expect(mockedApi.moveVerifiedTelegramToPrimaryContact).toHaveBeenCalledWith(undefined);
+    expect(mockedApi.createDeal).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('DealsScreen shortlist preservation', () => {
+  it('asks before moving the whole shortlist and does nothing on cancel', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    mockedApi.getShortlist.mockResolvedValue([{
+      account_id: '31',
+      added_at: '2026-11-17T12:00:00Z',
+      search_query: null,
+      primary_tone: null,
+      author: deal.authorSummary ?? null,
+    }]);
+    renderCustomDeal(null);
+
+    await user.click(await screen.findByRole('button', { name: 'Весь шорт-лист → Первичный контакт' }));
+
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Карточки станут сделками'));
+    expect(mockedApi.moveShortlistToPrimaryContact).not.toHaveBeenCalled();
+    expect(await screen.findByText('Автор')).toBeInTheDocument();
+  });
+});
+
+
+describe('DealsScreen shortlist deal bulk move', () => {
+  it('enables the bulk button when the shortlist contains only stage-seven deals', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mockedApi.moveShortlistToPrimaryContact.mockResolvedValue({
+      total: 1,
+      created_count: 0,
+      moved_count: 1,
+      skipped_count: 0,
+    });
+    renderCustomDeal({ ...deal, stage: 7 });
+
+    const button = await screen.findByRole('button', { name: 'Весь шорт-лист → Первичный контакт' });
+    expect(button).toBeEnabled();
+    await user.click(button);
+
+    expect(mockedApi.moveShortlistToPrimaryContact).toHaveBeenCalledWith();
+  });
+});
+
+
+describe('DealsScreen primary contact to shortlist bulk action', () => {
+  it('moves all primary-contact deals only after confirmation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mockedApi.movePrimaryContactToShortlist.mockResolvedValue({
+      total: 1,
+      created_count: 0,
+      moved_count: 1,
+      skipped_count: 0,
+    });
+    const onFinished = renderScreen();
+
+    await user.click(await screen.findByRole('button', { name: 'Первичный контакт → Шорт-лист' }));
+
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Перенести всех авторов'));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('сообщения отправлены не будут'));
+    expect(mockedApi.movePrimaryContactToShortlist).toHaveBeenCalledWith();
+    expect(onFinished).toHaveBeenCalled();
+  });
+
+  it('does nothing when the admin cancels confirmation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderCustomDeal(deal);
+
+    await user.click(await screen.findByRole('button', { name: 'Первичный контакт → Шорт-лист' }));
+
+    expect(mockedApi.movePrimaryContactToShortlist).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('DealsScreen bulk actions permissions', () => {
+  it('hides both bulk buttons for non-admin users', () => {
+    render(<DealsScreen
+      isAdmin={false}
+      deals={[]}
+      dealsStatus="ready"
+      onRetryDeals={vi.fn()}
+      setDeals={vi.fn()}
+      onOpenDeal={vi.fn()}
+      onNewDeal={vi.fn()}
+      onOpenComms={vi.fn()}
+    />);
+
+    expect(screen.queryByRole('button', { name: 'Весь шорт-лист → Первичный контакт' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Все с Telegram → Первичный контакт' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Первичный контакт → Шорт-лист' })).not.toBeInTheDocument();
+  });
+});
+
+
+describe('DealsScreen Telegram shortlist bulk action', () => {
+  it('adds all verified Telegram authors to shortlist after confirmation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mockedApi.addVerifiedTelegramToShortlist.mockResolvedValue({
+      total: 3,
+      created_count: 2,
+      moved_count: 1,
+      skipped_count: 0,
+    });
+    renderCustomDeal(deal);
+
+    await user.click(await screen.findByRole('button', { name: 'Все с Telegram → Шорт-лист' }));
+
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Сделки и сообщения не изменятся'));
+    expect(mockedApi.addVerifiedTelegramToShortlist).toHaveBeenCalledWith();
+    expect(mockedApi.createDeal).not.toHaveBeenCalled();
+  });
+
+  it('hides the shortlist bulk button for non-admin users', () => {
+    render(<DealsScreen
+      isAdmin={false}
+      deals={[]}
+      dealsStatus="ready"
+      onRetryDeals={vi.fn()}
+      setDeals={vi.fn()}
+      onOpenDeal={vi.fn()}
+      onNewDeal={vi.fn()}
+      onOpenComms={vi.fn()}
+    />);
+
+    expect(screen.queryByRole('button', { name: 'Все с Telegram → Шорт-лист' })).not.toBeInTheDocument();
+  });
+});

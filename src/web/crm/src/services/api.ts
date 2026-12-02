@@ -853,6 +853,21 @@ export const api = {
     });
   },
 
+  async moveVerifiedTelegramToPrimaryContact(brandId?: number): Promise<ShortlistBulkMoveResult> {
+    return request<ShortlistBulkMoveResult>('/deals/from-verified-telegram', {
+      method: 'POST',
+      body: JSON.stringify({ brand_id: brandId ?? null }),
+    });
+  },
+
+  async movePrimaryContactToShortlist(): Promise<ShortlistBulkMoveResult> {
+    return request<ShortlistBulkMoveResult>('/deals/primary-contact/to-shortlist', { method: 'POST' });
+  },
+
+  async addVerifiedTelegramToShortlist(): Promise<ShortlistBulkMoveResult> {
+    return request<ShortlistBulkMoveResult>('/shortlist/from-verified-telegram', { method: 'POST' });
+  },
+
   async getDeal(dealId: number): Promise<DealItem> {
     return request<DealItem>(`/deals/${dealId}`);
   },

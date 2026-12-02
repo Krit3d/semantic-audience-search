@@ -72,7 +72,7 @@ interface DealCard {
 
 type KanbanCard = ShortCard | DealCard;
 
-export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals, onOpenDeal, onNewDeal, onOpenComms }: {
+export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals, onOpenDeal, onNewDeal, onOpenComms, isAdmin = false }: {
   deals: Deal[];
   dealsStatus: 'loading' | 'error' | 'ready';
   onRetryDeals: () => void;
@@ -80,6 +80,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   onOpenDeal: (id: string, tab?: string) => void;
   onNewDeal: () => void;
   onOpenComms: (authorId: string, dealId?: string) => void;
+  isAdmin?: boolean;
 }) {
   const toast = useToast();
   const [view, setView] = useState<'kanban' | 'list'>('kanban');
@@ -96,6 +97,9 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   const [deletingDeal, setDeletingDeal] = useState(false);
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [movingShortlist, setMovingShortlist] = useState(false);
+  const [movingTelegram, setMovingTelegram] = useState(false);
+  const [movingPrimaryToShortlist, setMovingPrimaryToShortlist] = useState(false);
+  const [addingTelegramShortlist, setAddingTelegramShortlist] = useState(false);
   const [repeatingDealId, setRepeatingDealId] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<KanbanCard | null>(null);
@@ -182,6 +186,7 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   }, [shortlist, query, fStage]);
 
   const stage7Deals = filteredDeals.filter(d => d.stage === SHORTLIST_STAGE);
+  const hasShortlistItems = Boolean(shortlist?.length) || deals.some(d => d.stage === SHORTLIST_STAGE);
   const activeDeals = filteredDeals.filter(d => d.stage >= 1 && d.stage <= 6);
   const budgetTotal = activeDeals.reduce((sum, d) => sum + d.budget, 0);
 
@@ -312,7 +317,8 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
   };
 
   const moveEntireShortlist = async () => {
-    if (movingShortlist || !shortlist?.length) return;
+    if (movingShortlist || !hasShortlistItems) return;
+    if (!window.confirm('Перенести весь шорт-лист в «Первичный контакт»? Карточки станут сделками, сообщения отправлены не будут.')) return;
     setMovingShortlist(true);
     try {
       const result = await api.moveShortlistToPrimaryContact();
@@ -323,6 +329,51 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
       toast('err', 'Не удалось перенести шорт-лист');
     } finally {
       setMovingShortlist(false);
+    }
+  };
+
+  const moveAllVerifiedTelegram = async () => {
+    if (movingTelegram || !window.confirm('Добавить всех авторов с подтверждённым Telegram в «Первичный контакт»? Карточки станут сделками, сообщения отправлены не будут.')) return;
+    setMovingTelegram(true);
+    try {
+      const selectedBrand = brands.find(brand => brand.name === fBrand);
+      const result = await api.moveVerifiedTelegramToPrimaryContact(selectedBrand?.id);
+      loadShortlist();
+      onRetryDeals();
+      toast('ok', `Добавлено в «Первичный контакт»: ${result.created_count + result.moved_count}. Уже было: ${result.skipped_count}`);
+    } catch {
+      toast('err', 'Не удалось добавить авторов с Telegram');
+    } finally {
+      setMovingTelegram(false);
+    }
+  };
+
+  const movePrimaryContactToShortlist = async () => {
+    if (movingPrimaryToShortlist || !deals.some(deal => deal.stage === 1)) return;
+    if (!window.confirm('Перенести всех авторов из «Первичного контакта» в шорт-лист? Сделки будут перемещены в колонку «Шорт-лист», сообщения отправлены не будут.')) return;
+    setMovingPrimaryToShortlist(true);
+    try {
+      const result = await api.movePrimaryContactToShortlist();
+      onRetryDeals();
+      toast('ok', `Перенесено в шорт-лист: ${result.moved_count}`);
+    } catch {
+      toast('err', 'Не удалось перенести авторов в шорт-лист');
+    } finally {
+      setMovingPrimaryToShortlist(false);
+    }
+  };
+
+  const addAllVerifiedTelegramToShortlist = async () => {
+    if (addingTelegramShortlist || !window.confirm('Добавить всех авторов с подтверждённым Telegram в шорт-лист? Сделки и сообщения не изменятся.')) return;
+    setAddingTelegramShortlist(true);
+    try {
+      const result = await api.addVerifiedTelegramToShortlist();
+      loadShortlist();
+      toast('ok', `Добавлено в шорт-лист: ${result.created_count + result.moved_count}. Уже было: ${result.skipped_count}`);
+    } catch {
+      toast('err', 'Не удалось добавить авторов в шорт-лист');
+    } finally {
+      setAddingTelegramShortlist(false);
     }
   };
 
@@ -477,9 +528,20 @@ export default function DealsScreen({ deals, dealsStatus, onRetryDeals, setDeals
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <Btn variant="secondary" disabled={movingShortlist || !shortCards.length} onClick={() => { void moveEntireShortlist(); }}>
-            <Send size={14} />{movingShortlist ? 'Переносим…' : 'Весь шорт-лист → Первичный контакт'}
-          </Btn>
+          {isAdmin && <>
+            <Btn variant="secondary" disabled={movingShortlist || !hasShortlistItems} onClick={() => { void moveEntireShortlist(); }}>
+              <Send size={14} />{movingShortlist ? 'Переносим…' : 'Весь шорт-лист → Первичный контакт'}
+            </Btn>
+            <Btn variant="secondary" disabled={movingTelegram} onClick={() => { void moveAllVerifiedTelegram(); }}>
+              <Send size={14} />{movingTelegram ? 'Добавляем…' : 'Все с Telegram → Первичный контакт'}
+            </Btn>
+            <Btn variant="secondary" disabled={movingPrimaryToShortlist || !deals.some(deal => deal.stage === 1)} onClick={() => { void movePrimaryContactToShortlist(); }}>
+              <Send size={14} />{movingPrimaryToShortlist ? 'Переносим…' : 'Первичный контакт → Шорт-лист'}
+            </Btn>
+            <Btn variant="secondary" disabled={addingTelegramShortlist} onClick={() => { void addAllVerifiedTelegramToShortlist(); }}>
+              <Send size={14} />{addingTelegramShortlist ? 'Добавляем…' : 'Все с Telegram → Шорт-лист'}
+            </Btn>
+          </>}
           <label className="flex items-center gap-2 w-[260px] h-9 box-border px-3 rounded-lg border border-line bg-white text-muted focus-within:border-brand-300 transition-colors">
             <Search size={14} />
             <span className="sr-only">Поиск по сделкам</span>

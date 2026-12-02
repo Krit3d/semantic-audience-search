@@ -263,3 +263,120 @@ async def test_delete_last_deal_restores_author_to_shortlist(
     async with db.async_session() as session:
         assert await session.get(Account, scenario["account_id"]) is not None
         assert await session.get(CreatorMessage, deal["last_message"]["id"]) is not None
+        shortlist = await session.get(UserShortlist, (scenario["user_id"], scenario["account_id"]))
+        assert shortlist is not None and shortlist.is_shortlisted is True
+
+
+@pytest.mark.asyncio
+async def test_verified_telegram_bulk_move_is_idempotent_and_sends_nothing(
+    db: Database,
+    api_client: httpx.AsyncClient,
+    scenario: dict[str, int],
+) -> None:
+    from src.api.services.telegram_contact_metadata import make_profile_verified_contact, metadata_envelope
+
+    contact = make_profile_verified_contact(
+        telegram_id=123456,
+        username="verified_author_contact",
+        role="direct",
+        session_count=2,
+        evidence=[{"source_type": "instagram_biography", "score": 90, "role": "direct"}],
+    )
+    async with db.async_session() as session:
+        account = await session.get(Account, scenario["account_id"])
+        assert account is not None
+        account.platform = "INSTAGRAM"
+        account.status = "verified"
+        account.raw_metadata = {"telegram_verified_contacts": metadata_envelope([contact])}
+        user = await session.get(User, scenario["user_id"])
+        assert user is not None
+        user.is_admin = True
+        email = user.email
+        await session.commit()
+    headers = _auth(scenario["user_id"], email)
+
+    async with api_client as client:
+        first = await client.post(
+            "/api/v1/crm/deals/from-verified-telegram", headers=headers, json={"brand_id": None},
+        )
+        second = await client.post(
+            "/api/v1/crm/deals/from-verified-telegram", headers=headers, json={"brand_id": None},
+        )
+
+    assert first.status_code == 200, first.text
+    assert first.json()["created_count"] == 1
+    assert second.status_code == 200, second.text
+    assert second.json()["created_count"] == 0
+    assert second.json()["skipped_count"] == 1
+    async with api_client as client:
+        restored = await client.post("/api/v1/crm/shortlist/from-verified-telegram", headers=headers)
+        repeated = await client.post("/api/v1/crm/shortlist/from-verified-telegram", headers=headers)
+    assert restored.status_code == 200 and restored.json()["moved_count"] == 1
+    assert repeated.status_code == 200 and repeated.json()["skipped_count"] == 1
+    async with db.async_session() as session:
+        deals = list((await session.execute(select(Deal).where(Deal.user_id == scenario["user_id"]))).scalars().all())
+        assert len(deals) == 1 and deals[0].stage == 1
+        messages = await session.scalar(select(func.count(CreatorMessage.id)).where(CreatorMessage.user_id == scenario["user_id"]))
+        assert messages == 0
+        shortlist = await session.get(UserShortlist, (scenario["user_id"], scenario["account_id"]))
+        assert shortlist is not None and shortlist.is_shortlisted is True
+
+
+@pytest.mark.asyncio
+async def test_primary_contact_bulk_move_to_shortlist_is_idempotent_and_sends_nothing(
+    db: Database,
+    api_client: httpx.AsyncClient,
+    scenario: dict[str, int],
+) -> None:
+    async with db.async_session() as session:
+        user = await session.get(User, scenario["user_id"])
+        assert user is not None
+        user.is_admin = True
+        email = user.email
+        await session.commit()
+    headers = _auth(scenario["user_id"], email)
+
+    async with api_client as client:
+        deal = await _create_deal(client, headers, scenario["account_id"], "Перенос в шорт-лист", "")
+        first = await client.post("/api/v1/crm/deals/primary-contact/to-shortlist", headers=headers)
+        second = await client.post("/api/v1/crm/deals/primary-contact/to-shortlist", headers=headers)
+
+    assert first.status_code == 200, first.text
+    assert first.json() == {"total": 1, "created_count": 0, "moved_count": 1, "skipped_count": 0}
+    assert second.status_code == 200, second.text
+    assert second.json()["moved_count"] == 0
+    async with db.async_session() as session:
+        moved_deal = await session.get(Deal, deal["id"])
+        assert moved_deal is not None and moved_deal.stage == 7
+        messages = await session.scalar(select(func.count(CreatorMessage.id)).where(CreatorMessage.user_id == scenario["user_id"]))
+        assert messages == 0
+        shortlist = await session.get(UserShortlist, (scenario["user_id"], scenario["account_id"]))
+        assert shortlist is not None and shortlist.is_shortlisted is True
+
+
+@pytest.mark.asyncio
+async def test_bulk_primary_contact_routes_reject_non_admin(
+    db: Database,
+    api_client: httpx.AsyncClient,
+    scenario: dict[str, int],
+) -> None:
+    async with db.async_session() as session:
+        user = await session.get(User, scenario["user_id"])
+        assert user is not None and not user.is_admin
+        email = user.email
+    headers = _auth(scenario["user_id"], email)
+
+    async with api_client as client:
+        for route in ("from-shortlist", "from-verified-telegram", "primary-contact/to-shortlist"):
+            response = await client.post(
+                f"/api/v1/crm/deals/{route}", headers=headers, json={"brand_id": None},
+            )
+            assert response.status_code == 403, response.text
+        shortlist_response = await client.post(
+            "/api/v1/crm/shortlist/from-verified-telegram", headers=headers,
+        )
+        assert shortlist_response.status_code == 403, shortlist_response.text
+
+    async with db.async_session() as session:
+        count = await session.scalar(select(func.count(Deal.id)).where(Deal.user_id == scenario["user_id"]))
+        assert count == 0

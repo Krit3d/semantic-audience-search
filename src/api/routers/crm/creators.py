@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from src.api.dependencies import get_crm_client, get_current_user, get_db, get_neo4j
+from src.api.dependencies import get_crm_client, get_current_user, get_db, get_neo4j, require_admin
 from src.api.schemas import (
     CreatorImportCommitRequest,
     CreatorImportPreview,
@@ -21,6 +21,7 @@ from src.api.schemas import (
     CrmShortlistResponse,
     CrmShortlistSelectionRequest,
     CrmUpdateStatusRequest,
+    ShortlistBulkMoveResponse,
     ShortlistItem,
 )
 from src.api.services.contact_resolver import ContactResolver
@@ -178,6 +179,63 @@ async def export_to_shortlist(
         added_count=len(accounts),
         redirect_url=f"{request.app.state.settings.crm_frontend_url.rstrip('/')}/#/settings",
     )
+
+
+@router.post("/shortlist/from-verified-telegram", response_model=ShortlistBulkMoveResponse)
+async def add_verified_telegram_to_shortlist(
+    current_user: User = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> ShortlistBulkMoveResponse:
+    """Add every valid Telegram author to the admin shortlist without touching deals."""
+    async with db.async_session() as session:
+        async with session.begin():
+            accounts = list((await session.execute(
+                select(Account).where(
+                    Account.platform == "INSTAGRAM",
+                    Account.status == "verified",
+                    Account.raw_metadata.has_key("telegram_verified_contacts"),
+                ).order_by(Account.id.asc())
+            )).scalars().all())
+            accounts = [account for account in accounts if get_verified_telegram_contacts(account.raw_metadata)]
+            account_ids = [account.id for account in accounts]
+            existing = list((await session.execute(
+                select(UserShortlist).where(
+                    UserShortlist.user_id == current_user.id,
+                    UserShortlist.account_id.in_(account_ids),
+                )
+            )).scalars().all()) if account_ids else []
+            existing_by_account = {item.account_id: item for item in existing}
+            now = datetime.now(timezone.utc)
+            rows: list[dict[str, object]] = []
+            moved_count = 0
+            skipped_count = 0
+            for account_id in account_ids:
+                current = existing_by_account.get(account_id)
+                if current is not None and current.is_shortlisted:
+                    skipped_count += 1
+                    continue
+                if current is not None:
+                    moved_count += 1
+                rows.append({
+                    "user_id": current_user.id,
+                    "account_id": account_id,
+                    "status": "Свободен",
+                    "source": "telegram_verified_bulk",
+                    "created_at": now,
+                    "updated_at": now,
+                })
+            for offset in range(0, len(rows), 1000):
+                statement = pg_insert(UserShortlist).values(rows[offset:offset + 1000])
+                await session.execute(statement.on_conflict_do_update(
+                    index_elements=["user_id", "account_id"],
+                    set_={"is_shortlisted": True, "updated_at": now},
+                ))
+            return ShortlistBulkMoveResponse(
+                total=len(accounts),
+                created_count=len(rows) - moved_count,
+                moved_count=moved_count,
+                skipped_count=skipped_count,
+            )
 
 
 def _build_contacts_metadata(payload: CrmManualCreatorRequest) -> dict[str, list[str]]:

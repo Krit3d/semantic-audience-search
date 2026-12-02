@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
-from src.api.routers.crm.deals import move_shortlist_to_primary_contact
+from src.api.routers.crm.deals import move_primary_contact_to_shortlist, move_shortlist_to_primary_contact
 from src.api.schemas import AutoOutreachRequest, AutoOutreachResultItem, ShortlistBulkMoveRequest
 from src.api.services.auto_outreach import AutoOutreachService, OutreachCandidate, OutreachSnapshot
 from src.api.services.dialog_quota import ensure_dialog_can_be_created
@@ -142,6 +142,7 @@ async def test_bulk_shortlist_move_chunks_postgresql_inserts() -> None:
         AsyncMock(),
         RowsResult(rows),
         RowsResult([]),
+        RowsResult([]),
         AsyncMock(),
         AsyncMock(),
         AsyncMock(),
@@ -160,4 +161,61 @@ async def test_bulk_shortlist_move_chunks_postgresql_inserts() -> None:
     assert result.created_count == 2501
     assert result.moved_count == 0
     assert result.skipped_count == 0
-    assert session.execute.await_count == 7
+    assert session.execute.await_count == 8
+
+
+@pytest.mark.asyncio
+async def test_bulk_shortlist_move_includes_stage_seven_deals_without_shortlist_rows() -> None:
+    shortlist_deal = SimpleNamespace(
+        id=21,
+        account_id=31,
+        stage=7,
+        brand_id=None,
+        brand_name=None,
+        updated_at=None,
+    )
+    session = AsyncMock()
+    session.begin = MagicMock(return_value=async_context(None))
+    session.execute.side_effect = [AsyncMock(), RowsResult([]), RowsResult([shortlist_deal])]
+    db = AsyncMock()
+    db.async_session = MagicMock(return_value=async_context(session))
+
+    result = await move_shortlist_to_primary_contact(
+        ShortlistBulkMoveRequest(),
+        current_user=SimpleNamespace(id=11),
+        db=db,
+    )
+
+    assert result.total == 1
+    assert result.created_count == 0
+    assert result.moved_count == 1
+    assert result.skipped_count == 0
+    assert shortlist_deal.stage == 1
+    assert shortlist_deal.updated_at is not None
+    assert session.execute.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_bulk_primary_contact_move_changes_only_deal_stages() -> None:
+    deals = [
+        SimpleNamespace(id=21, stage=1, updated_at=None),
+        SimpleNamespace(id=22, stage=1, updated_at=None),
+    ]
+    session = AsyncMock()
+    session.begin = MagicMock(return_value=async_context(None))
+    session.execute.side_effect = [AsyncMock(), RowsResult(deals)]
+    db = AsyncMock()
+    db.async_session = MagicMock(return_value=async_context(session))
+
+    result = await move_primary_contact_to_shortlist(
+        current_user=SimpleNamespace(id=11),
+        db=db,
+    )
+
+    assert result.total == 2
+    assert result.created_count == 0
+    assert result.moved_count == 2
+    assert result.skipped_count == 0
+    assert [deal.stage for deal in deals] == [7, 7]
+    assert all(deal.updated_at is not None for deal in deals)
+    assert session.execute.await_count == 2

@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from src.api.dependencies import get_crm_client, get_current_user, get_db
+from src.api.dependencies import get_crm_client, get_current_user, get_db, require_admin
 from src.api.schemas import (
     ChannelIdentityItem,
     ChannelReplaceRequest,
@@ -310,6 +310,7 @@ async def create_deal(
 async def move_shortlist_to_primary_contact(
     payload: ShortlistBulkMoveRequest,
     current_user: User = Depends(get_current_user),
+    _admin: User = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> ShortlistBulkMoveResponse:
     """Move the complete shortlist in one transaction without per-author requests."""
@@ -336,7 +337,18 @@ async def move_shortlist_to_primary_contact(
                     Deal.stage.in_((*OPEN_DEAL_STAGES, SHORTLIST_DEAL_STAGE)),
                 )
             )).scalars().all()) if account_ids else []
-            existing_by_account = {deal.account_id: deal for deal in existing_deals}
+            shortlist_deals = list((await session.execute(
+                select(Deal).where(
+                    Deal.user_id == current_user.id,
+                    Deal.stage == SHORTLIST_DEAL_STAGE,
+                )
+            )).scalars().all())
+            existing_by_account: dict[int, Deal] = {}
+            for deal in existing_deals:
+                current = existing_by_account.get(deal.account_id)
+                if current is None or deal.stage == SHORTLIST_DEAL_STAGE:
+                    existing_by_account[deal.account_id] = deal
+            moved_deal_ids: set[int] = set()
             now = datetime.now(timezone.utc)
             new_rows: list[dict[str, object]] = []
             moved_count = 0
@@ -348,6 +360,7 @@ async def move_shortlist_to_primary_contact(
                     deal.brand_id = brand.id if brand is not None else deal.brand_id
                     deal.brand_name = brand.name if brand is not None else deal.brand_name
                     deal.updated_at = now
+                    moved_deal_ids.add(deal.id)
                     moved_count += 1
                 elif deal is not None:
                     skipped_count += 1
@@ -365,6 +378,15 @@ async def move_shortlist_to_primary_contact(
                         "created_at": now,
                         "updated_at": now,
                     })
+            # Stage-7 deals are already shortlist cards even without a UserShortlist row.
+            for deal in shortlist_deals:
+                if deal.id in moved_deal_ids:
+                    continue
+                deal.stage = 1
+                deal.brand_id = brand.id if brand is not None else deal.brand_id
+                deal.brand_name = brand.name if brand is not None else deal.brand_name
+                deal.updated_at = now
+                moved_count += 1
             # Stay below PostgreSQL's 65,535-parameter limit for 30k rows.
             for offset in range(0, len(new_rows), 1000):
                 await session.execute(pg_insert(Deal).values(new_rows[offset:offset + 1000]))
@@ -378,10 +400,118 @@ async def move_shortlist_to_primary_contact(
                     .values(is_shortlisted=False, updated_at=now)
                 )
             return ShortlistBulkMoveResponse(
-                total=len(rows),
+                total=len(new_rows) + moved_count + skipped_count,
                 created_count=len(new_rows),
                 moved_count=moved_count,
                 skipped_count=skipped_count,
+            )
+
+
+@router.post("/from-verified-telegram", response_model=ShortlistBulkMoveResponse)
+async def move_verified_telegram_to_primary_contact(
+    payload: ShortlistBulkMoveRequest,
+    current_user: User = Depends(get_current_user),
+    _admin: User = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> ShortlistBulkMoveResponse:
+    """Create or move deals for every verified Telegram author without duplicates."""
+    async with db.async_session() as session:
+        async with session.begin():
+            await lock_user(session, current_user.id)
+            brand = await session.get(Brand, payload.brand_id) if payload.brand_id is not None else None
+            if payload.brand_id is not None and (brand is None or brand.user_id != current_user.id):
+                raise HTTPException(status_code=404, detail="Бренд не найден")
+            accounts = list((await session.execute(
+                select(Account).where(
+                    Account.platform == "INSTAGRAM",
+                    Account.status == "verified",
+                    Account.raw_metadata.has_key("telegram_verified_contacts"),
+                ).order_by(Account.id.asc())
+            )).scalars().all())
+            accounts = [
+                account for account in accounts
+                if ContactResolver.resolve_channel_target(account.raw_metadata, account.username, "telegram")
+            ]
+            account_ids = [account.id for account in accounts]
+            existing_deals = list((await session.execute(
+                select(Deal).where(
+                    Deal.user_id == current_user.id,
+                    Deal.account_id.in_(account_ids),
+                    Deal.stage.in_((*OPEN_DEAL_STAGES, SHORTLIST_DEAL_STAGE)),
+                )
+            )).scalars().all()) if account_ids else []
+            existing_by_account = {deal.account_id: deal for deal in existing_deals}
+            now = datetime.now(timezone.utc)
+            new_rows: list[dict[str, object]] = []
+            moved_count = 0
+            skipped_count = 0
+            for account in accounts:
+                deal = existing_by_account.get(account.id)
+                if deal is not None and deal.stage == SHORTLIST_DEAL_STAGE:
+                    deal.stage = 1
+                    deal.brand_id = brand.id if brand is not None else deal.brand_id
+                    deal.brand_name = brand.name if brand is not None else deal.brand_name
+                    deal.updated_at = now
+                    moved_count += 1
+                elif deal is not None:
+                    skipped_count += 1
+                else:
+                    title = account.title or account.username or str(account.id)
+                    new_rows.append({
+                        "user_id": current_user.id,
+                        "account_id": account.id,
+                        "title": f"{title} · интеграция"[:255],
+                        "stage": 1,
+                        "budget": 0,
+                        "type": "Пост",
+                        "brand_id": brand.id if brand is not None else None,
+                        "brand_name": brand.name if brand is not None else None,
+                        "created_at": now,
+                        "updated_at": now,
+                    })
+            for offset in range(0, len(new_rows), 1000):
+                await session.execute(pg_insert(Deal).values(new_rows[offset:offset + 1000]))
+            if account_ids:
+                await session.execute(
+                    update(UserShortlist)
+                    .where(
+                        UserShortlist.user_id == current_user.id,
+                        UserShortlist.account_id.in_(account_ids),
+                    )
+                    .values(is_shortlisted=False, updated_at=now)
+                )
+            return ShortlistBulkMoveResponse(
+                total=len(accounts),
+                created_count=len(new_rows),
+                moved_count=moved_count,
+                skipped_count=skipped_count,
+            )
+
+
+@router.post("/primary-contact/to-shortlist", response_model=ShortlistBulkMoveResponse)
+async def move_primary_contact_to_shortlist(
+    current_user: User = Depends(get_current_user),
+    _admin: User = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> ShortlistBulkMoveResponse:
+    """Move every primary-contact deal to the shortlist column without duplicating cards."""
+    async with db.async_session() as session:
+        async with session.begin():
+            await lock_user(session, current_user.id)
+            deals = list((await session.execute(
+                select(Deal)
+                .where(Deal.user_id == current_user.id, Deal.stage == 1)
+                .order_by(Deal.id.asc())
+            )).scalars().all())
+            now = datetime.now(timezone.utc)
+            for deal in deals:
+                deal.stage = SHORTLIST_DEAL_STAGE
+                deal.updated_at = now
+            return ShortlistBulkMoveResponse(
+                total=len(deals),
+                created_count=0,
+                moved_count=len(deals),
+                skipped_count=0,
             )
 
 
@@ -699,7 +829,10 @@ async def delete_deal(
                     created_at=now,
                     updated_at=now,
                 )
-                .on_conflict_do_nothing(index_elements=["user_id", "account_id"])
+                .on_conflict_do_update(
+                    index_elements=["user_id", "account_id"],
+                    set_={"is_shortlisted": True, "status": "Свободен", "updated_at": now},
+                )
             )
         await session.commit()
     return {"status": "deleted", "deal_id": deal_id}

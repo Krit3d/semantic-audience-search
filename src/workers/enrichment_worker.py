@@ -19,6 +19,18 @@ from src.utils.countries import canonicalize_country
 logger = logging.getLogger(__name__)
 
 
+class InsufficientBalanceError(RuntimeError):
+    """Raised when the LLM provider has insufficient balance."""
+
+
+def _is_insufficient_balance(error: Exception) -> bool:
+    message = str(error).lower()
+    return any(marker in message for marker in (
+        "insufficient balance", "insufficient_balance", "insufficient funds",
+        "insufficient_funds", "balance is not enough",
+    ))
+
+
 class EnrichmentLLMResult(BaseModel):
     is_author_blog: bool
     country: str | None = None
@@ -98,6 +110,7 @@ class EnrichmentWorker:
 
         self._processing_ids: set[int] = set()
         self._failed_ids: set[int] = set()
+        self._enriched_ids: set[int] = set()
         self._acquire_lock = asyncio.Lock()
         self._concurrency = getattr(settings, 'enrichment_concurrency', 15)
 
@@ -322,6 +335,8 @@ class EnrichmentWorker:
                 return None
             except Exception as e:
                 last_exception = e
+                if _is_insufficient_balance(e):
+                    raise InsufficientBalanceError(str(e)) from e
                 error_str = str(e).lower()
                 if "429" in error_str or "too many requests" in error_str or "timeout" in error_str or "timed out" in error_str:
                     delay = 1.0 * (2 ** (attempt - 1))
@@ -372,6 +387,8 @@ class EnrichmentWorker:
                 return None
             except Exception as e:
                 last_exception = e
+                if _is_insufficient_balance(e):
+                    raise InsufficientBalanceError(str(e)) from e
                 error_str = str(e).lower()
                 if "429" in error_str or "too many requests" in error_str or "timeout" in error_str or "timed out" in error_str:
                     delay = 1.0 * (2 ** (attempt - 1))
@@ -588,6 +605,10 @@ class EnrichmentWorker:
 
             if self.settings.enrichment_enable_er:
                 static_avg_er = self._calculate_static_avg_er(posts_data)
+        except InsufficientBalanceError:
+            self._processing_ids.discard(account_id)
+            self._shutdown_event.set()
+            raise
         except Exception:
             logger.exception("LLM processing failed for account %d", account_id)
             self._processing_ids.discard(account_id)
@@ -641,8 +662,11 @@ class EnrichmentWorker:
                     save_attempt, account_id, e,
                 )
                 await asyncio.sleep(1.0 * save_attempt)
-        if not saved:
+        if saved:
+            self._enriched_ids.add(account_id)
+        else:
             logger.error("Failed to save enrichment results for account %d after 3 attempts", account_id)
+            self._failed_ids.add(account_id)
         self._processing_ids.discard(account_id)
 
         return True
@@ -685,6 +709,43 @@ class EnrichmentWorker:
                 await asyncio.wait_for(self._shutdown_event.wait(), timeout=300.0)
             except asyncio.TimeoutError:
                 pass
+
+    async def run_until_empty(self) -> dict[str, int]:
+        """Process only the configured batch until no eligible accounts remain."""
+        logger.info(
+            "One-shot enrichment starting: batch=%s concurrency=%d",
+            self.settings.processing_batch_id, self._concurrency,
+        )
+        await self._db.init_db()
+        try:
+            while not self._shutdown_event.is_set():
+                results = await asyncio.gather(*(
+                    self._process_single_unit() for _ in range(self._concurrency)
+                ), return_exceptions=True)
+                balance_error = next(
+                    (result for result in results if isinstance(result, InsufficientBalanceError)),
+                    None,
+                )
+                if balance_error is not None:
+                    raise balance_error
+                if any(isinstance(result, Exception) for result in results):
+                    logger.warning("One-shot enrichment encountered a worker exception; continuing")
+                if not any(result is True for result in results):
+                    break
+                logger.info(
+                    "One-shot enrichment progress: enriched=%d failed=%d in_flight=%d",
+                    len(self._enriched_ids), len(self._failed_ids), len(self._processing_ids),
+                )
+            return {
+                "enriched": len(self._enriched_ids),
+                "failed": len(self._failed_ids),
+            }
+        finally:
+            self._shutdown_event.set()
+            if self._llm_client is not None:
+                await self._llm_client.close()
+            await self._db.close()
+            logger.info("One-shot enrichment stopped")
 
     async def start(self) -> None:
         logger.info(

@@ -42,11 +42,12 @@ from src.api.services.telegram_contact_store import TelegramContactStore
 from src.api.services.telegram_entity_cache import cache_session_entity, entity_from_cache
 from src.api.services.telegram_session_safety import (
     TelegramSessionCooldown,
+    TelegramSessionDisabled,
     TelegramSessionSafety,
 )
 from src.config.config import MEDIA_DIR, Settings, load_settings
 from src.db.database import Database
-from src.db.models import Account, CreatorMessage, SenderAccount, User
+from src.db.models import Account, CreatorMessage, SenderAccount, TelegramProxyEndpoint, User
 from src.utils.proxy import build_telethon_proxy
 
 logger = logging.getLogger("telegram_outreach")
@@ -147,17 +148,69 @@ class TelegramOutreachWorker:
             self.client = next(iter(self.clients.values()), None)
             self.safety = next(iter(self.safeties.values()), None)
 
+    async def _mark_connected(self, account_ids: set[int]) -> None:
+        if not account_ids:
+            return
+        async with self.db.async_session() as session:
+            await session.execute(
+                update(SenderAccount)
+                .where(
+                    SenderAccount.id.in_(account_ids),
+                    SenderAccount.platform == "telegram",
+                    SenderAccount.provider == "telethon",
+                )
+                .values(
+                    last_polled_at=datetime.now(timezone.utc),
+                    remote_status="authorized",
+                    last_error_code=None,
+                ),
+            )
+            await session.commit()
+
+    async def _mark_unavailable(self, account_id: int, error_code: str) -> None:
+        try:
+            async with self.db.async_session() as session:
+                await session.execute(
+                    update(SenderAccount)
+                    .where(SenderAccount.id == account_id)
+                    .values(remote_status="unavailable", last_error_code=error_code[:100]),
+                )
+                await session.commit()
+        except Exception:
+            # Health persistence must not hide the original connection failure.
+            logger.exception("Could not persist Telegram health state account_id=%s", account_id)
+
+    async def _disable_managed(self, account_id: int, error_code: str) -> None:
+        await self._disconnect_managed(account_id)
+        async with self.db.async_session() as session:
+            await session.execute(
+                update(SenderAccount)
+                .where(SenderAccount.id == account_id)
+                .values(
+                    status="auth_error",
+                    rotation_enabled=False,
+                    remote_status="unauthorized",
+                    last_error_code=error_code[:100],
+                ),
+            )
+            await session.commit()
+
     async def _connect_managed(self, account: SenderAccount) -> bool:
         session_path, json_path = self._managed_session_paths(account.id)
         if not session_path.exists() or not json_path.exists():
             logger.error("Managed Telegram session files are missing for account_id=%s", account.id)
+            await self._mark_unavailable(account.id, "session_files_missing")
             return False
         try:
             config = json.loads(json_path.read_text(encoding="utf-8"))
             api_id = int(config.get("api_id") or self.settings.api_id)
             api_hash = str(config.get("api_hash") or self.settings.api_hash)
             proxy_url = config.get("proxy_url")
+            if not isinstance(proxy_url, str) or not proxy_url.strip():
+                raise ValueError("A configured proxy is required; direct connections are forbidden")
             proxy = build_telethon_proxy(proxy_url)
+            if proxy is None:
+                raise ValueError("A configured proxy is required; direct connections are forbidden")
             kwargs: dict[str, Any] = {
                 "connection": ConnectionTcpIntermediate,
                 "timeout": 30,
@@ -179,7 +232,7 @@ class TelegramOutreachWorker:
             try:
                 await safety.call(client.connect)
                 if not await safety.call(client.is_user_authorized):
-                    raise RuntimeError("Telegram session is not authorized")
+                    raise TelegramSessionDisabled("unauthorized")
                 me = await safety.call(client.get_me)
             except Exception:
                 if client.is_connected():
@@ -188,6 +241,10 @@ class TelegramOutreachWorker:
                 raise
         except Exception as error:
             logger.error("Managed Telegram session failed account_id=%s error=%s", account.id, type(error).__name__)
+            if isinstance(error, TelegramSessionDisabled):
+                await self._disable_managed(account.id, str(error))
+            else:
+                await self._mark_unavailable(account.id, type(error).__name__)
             return False
 
         self.clients[account.id] = client
@@ -205,6 +262,7 @@ class TelegramOutreachWorker:
             )
 
         client.add_event_handler(incoming_handler, events.NewMessage(incoming=True))
+        await self._mark_connected({account.id})
         logger.info(
             "Managed Telegram session connected account_id=%s user_id=%s telegram_id=%s",
             account.id,
@@ -216,11 +274,17 @@ class TelegramOutreachWorker:
     async def sync_managed_sessions(self) -> bool:
         async with self.db.async_session() as session:
             accounts = list((await session.execute(
-                select(SenderAccount).where(
+                select(SenderAccount)
+                .join(
+                    TelegramProxyEndpoint,
+                    TelegramProxyEndpoint.id == SenderAccount.telegram_proxy_id,
+                )
+                .where(
                     SenderAccount.platform == "telegram",
                     SenderAccount.provider == "telethon",
                     SenderAccount.status == "ok",
                     SenderAccount.deleted_at.is_(None),
+                    TelegramProxyEndpoint.enabled.is_(True),
                 ).order_by(SenderAccount.id.asc()),
             )).scalars().all())
         active_ids = {account.id for account in accounts}
@@ -232,6 +296,11 @@ class TelegramOutreachWorker:
                 continue
             await self._disconnect_managed(account.id)
             await self._connect_managed(account)
+        await self._mark_connected({
+            account.id
+            for account in accounts
+            if self.clients.get(account.id) is not None and self.clients[account.id].is_connected()
+        })
         self.last_pool_sync = asyncio.get_running_loop().time()
         return bool(accounts)
 
@@ -545,7 +614,7 @@ class TelegramOutreachWorker:
             return seconds_until_next_window(policy, now)
         async with self.db.async_session() as session:
             last_sent = await session.scalar(
-                select(func.max(CreatorMessage.created_at)).where(
+                select(func.max(func.coalesce(CreatorMessage.sent_at, CreatorMessage.created_at))).where(
                     CreatorMessage.sender_account_id == sender_account_id,
                     CreatorMessage.sender_type == "user",
                     func.lower(CreatorMessage.channel_type) == "telegram",
@@ -559,7 +628,7 @@ class TelegramOutreachWorker:
                         CreatorMessage.sender_type == "user",
                         func.lower(CreatorMessage.channel_type) == "telegram",
                         CreatorMessage.external_message_id.op("~")("^[0-9]+$"),
-                        CreatorMessage.created_at >= local_day_start_utc(policy, now),
+                        func.coalesce(CreatorMessage.sent_at, CreatorMessage.created_at) >= local_day_start_utc(policy, now),
                     )
                 )
                 if (sent_today or 0) >= policy.daily_message_limit:
@@ -759,9 +828,19 @@ class TelegramOutreachWorker:
                     sent = await safety.call(client.send_message, entity, text or "")
 
                 sent_id = sent.id if not isinstance(sent, list) else (sent[0].id if sent else None)
+                if sent_id is None:
+                    raise RuntimeError("Telegram returned no message id")
 
                 async with self.db.async_session() as session:
-                    await session.execute(update(CreatorMessage).where(CreatorMessage.id == msg_id).values(external_message_id=str(sent_id)))
+                    await session.execute(
+                        update(CreatorMessage)
+                        .where(CreatorMessage.id == msg_id)
+                        .values(
+                            external_message_id=str(sent_id),
+                            delivery_status="sent",
+                            sent_at=datetime.now(timezone.utc),
+                        ),
+                    )
                     await session.commit()
                 logger.info("Successfully sent message to %s and committed external_message_id=%s", target, sent_id)
                 if sender_account_id is not None:
@@ -769,6 +848,17 @@ class TelegramOutreachWorker:
                     interval = random.uniform(policy.min_interval_seconds, policy.max_interval_seconds)
                     self._defer_sender(sender_account_id, interval)
                 processed_count += 1
+            except TelegramSessionDisabled as e:
+                async with self.db.async_session() as session:
+                    await session.execute(
+                        update(CreatorMessage)
+                        .where(CreatorMessage.id == msg_id)
+                        .values(external_message_id=None, delivery_status="pending"),
+                    )
+                    await session.commit()
+                if sender_account_id is not None:
+                    await self._disable_managed(sender_account_id, str(e))
+                break
             except TelegramSessionCooldown as e:
                 async with self.db.async_session() as session:
                     await session.execute(update(CreatorMessage).where(CreatorMessage.id == msg_id).values(external_message_id=None))

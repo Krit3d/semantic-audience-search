@@ -1,15 +1,40 @@
 import base64
 import binascii
+import re
 from typing import Any
 from urllib.parse import urlparse
 
 from python_socks import ProxyType
+
+_PLAIN_PROXY_RE = re.compile(
+    r"^(?P<host>\[[0-9A-Fa-f:.]+\]|[^:\s]+):(?P<port>\d+)(?::(?P<username>[^:\s]+):(?P<password>.+))?$",
+)
+
+
+def normalize_proxy_url(proxy_url: str) -> str:
+    """Normalize common provider formats; schemeless proxies use HTTP."""
+    value = proxy_url.strip()
+    if not value or "://" in value:
+        return value
+    if "@" in value:
+        return f"http://{value}"
+    match = _PLAIN_PROXY_RE.fullmatch(value)
+    if match is None:
+        return value
+    host = match.group("host")
+    port = match.group("port")
+    username = match.group("username")
+    password = match.group("password")
+    if username is None:
+        return f"http://{host}:{port}"
+    return f"http://{username}:{password}@{host}:{port}"
 
 
 def build_telethon_proxy(proxy_url: str | None) -> dict[str, Any] | None:
     """Build Telethon proxy configuration from URL string."""
     if not proxy_url:
         return None
+    proxy_url = normalize_proxy_url(proxy_url)
 
     if proxy_url.startswith("mtproxy://"):
         proxy_str = proxy_url[10:]

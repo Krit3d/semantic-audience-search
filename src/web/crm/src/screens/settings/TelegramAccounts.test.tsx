@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TelegramAccounts from './TelegramAccounts';
 import CommunicationAccounts from './CommunicationAccounts';
-import { api, type BrandItem, type TelegramAccountItem } from '../../services/api';
+import { api, type BrandItem, type TelegramAccountItem, type TelegramMonitoring } from '../../services/api';
 
 vi.mock('../../services/api', async () => {
   const actual = await vi.importActual<typeof import('../../services/api')>('../../services/api');
@@ -14,8 +14,12 @@ vi.mock('../../services/api', async () => {
       getInstagramAccounts: vi.fn(),
       getBrands: vi.fn(),
       addTelegramAccount: vi.fn(),
+      bulkAddTelegramAccounts: vi.fn(),
       confirmTelegramAccount: vi.fn(),
       deleteTelegramAccount: vi.fn(),
+      getTelegramMonitoring: vi.fn(),
+      getTelegramProxyPool: vi.fn(),
+      importTelegramProxies: vi.fn(),
     },
   };
 });
@@ -57,11 +61,57 @@ function brand(): BrandItem {
   } as BrandItem;
 }
 
+function monitoring(): TelegramMonitoring {
+  return {
+    profile_id: 11,
+    generated_at: NOW,
+    health_stale_after_seconds: 120,
+    hour_start: '2026-11-25T11:00:00Z',
+    day_start: '2026-11-25T00:00:00Z',
+    totals: {
+      accounts_total: 1,
+      authorized: 1,
+      working: 1,
+      needs_attention: 0,
+      with_proxy: 1,
+      messages_total: 5,
+      messages_last_hour: 2,
+      messages_today: 3,
+      authors_total: 4,
+      authors_last_hour: 1,
+      authors_today: 2,
+    },
+    proxies: { total: 10, available: 8, assigned: 2, assigned_to_profile: 1, disabled: 0 },
+    accounts: [{
+      id: 9,
+      phone: '+79991234567',
+      username: 'sender',
+      status: 'ok',
+      authorized: true,
+      working: true,
+      proxy_id: 5,
+      proxy_enabled: true,
+      last_seen_at: NOW,
+      last_error_code: null,
+      metrics: {
+        messages_total: 5,
+        messages_last_hour: 2,
+        messages_today: 3,
+        authors_total: 4,
+        authors_last_hour: 1,
+        authors_today: 2,
+        last_sent_at: NOW,
+      },
+    }],
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockedApi.getTelegramAccounts.mockResolvedValue([]);
   mockedApi.getInstagramAccounts.mockResolvedValue([]);
   mockedApi.getBrands.mockResolvedValue([brand()]);
+  mockedApi.getTelegramMonitoring.mockResolvedValue(monitoring());
 });
 
 afterEach(() => {
@@ -130,15 +180,14 @@ describe('TelegramAccounts', () => {
     expect(mockedApi.addTelegramAccount).toHaveBeenCalledTimes(2);
   });
 
-  it('confirms a Telegram login code', async () => {
+  it('confirms a Telegram login code automatically in the accounts table', async () => {
     mockedApi.getTelegramAccounts.mockResolvedValue([account()]);
     mockedApi.confirmTelegramAccount.mockResolvedValue(account({ status: 'ok', action_required: null, rotation_enabled: true }));
     const user = userEvent.setup();
     render(<TelegramAccounts />);
-    await user.click(await screen.findByRole('button', { name: 'Ввести код' }));
-    await user.type(screen.getByLabelText('Код из Telegram *'), '12345');
-    await user.click(screen.getByRole('button', { name: 'Подтвердить код' }));
+    await user.type(await screen.findByLabelText('Код для +79991234567'), '12345');
     await waitFor(() => expect(mockedApi.confirmTelegramAccount).toHaveBeenCalledWith(9, { code: '12345' }));
+    expect(mockedApi.confirmTelegramAccount).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Сессия авторизована и сохранена для отправки сообщений')).toBeInTheDocument();
   });
 
@@ -147,11 +196,41 @@ describe('TelegramAccounts', () => {
     mockedApi.confirmTelegramAccount.mockResolvedValue(account({ status: 'ok', action_required: null, rotation_enabled: true }));
     const user = userEvent.setup();
     render(<TelegramAccounts />);
-    await user.click(await screen.findByRole('button', { name: 'Ввести облачный пароль' }));
-    await user.type(screen.getByLabelText('Облачный пароль *'), 'cloud-password');
-    await user.click(screen.getByRole('button', { name: 'Подтвердить пароль' }));
+    await user.type(await screen.findByLabelText('2FA для +79991234567'), 'cloud-password');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить' }));
     await waitFor(() => expect(mockedApi.confirmTelegramAccount).toHaveBeenCalledWith(9, { password: 'cloud-password' }));
     expect(screen.queryByDisplayValue('cloud-password')).not.toBeInTheDocument();
+  });
+
+  it('bulk imports phone numbers into the authorization queue', async () => {
+    mockedApi.bulkAddTelegramAccounts.mockResolvedValue({
+      accounts: [account({ status: 'code_request_queued', action_required: null, proxy_assigned: true })],
+      rejected: [],
+      available_proxies: 9,
+    });
+    const user = userEvent.setup();
+    render(<TelegramAccounts />);
+    await user.click(await screen.findByRole('button', { name: 'Массовое добавление' }));
+    expect(screen.getByRole('button', { name: 'Выбрать TXT или CSV' })).toBeInTheDocument();
+    expect(screen.getByText(/Бренд не обязателен/)).toBeInTheDocument();
+    expect(screen.getByText('Общий пул (без бренда)')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Список номеров'), '+79991234567');
+    await user.click(screen.getByRole('button', { name: 'Создать очередь' }));
+    await waitFor(() => expect(mockedApi.bulkAddTelegramAccounts).toHaveBeenCalledWith({ content: '+79991234567' }));
+    expect(await screen.findByText('В очереди на запрос кода')).toBeInTheDocument();
+    expect(screen.getByText('Закреплён')).toBeInTheDocument();
+  });
+
+  it('allows admins to import an encrypted proxy pool', async () => {
+    mockedApi.getTelegramProxyPool.mockResolvedValue({ total: 10, available: 10, assigned: 0, disabled: 0 });
+    mockedApi.importTelegramProxies.mockResolvedValue({ imported: 1, duplicates: 0, rejected: 0, available: 10 });
+    const user = userEvent.setup();
+    render(<TelegramAccounts isAdmin />);
+    await user.click(await screen.findByRole('button', { name: 'Прокси' }));
+    await user.type(screen.getByLabelText('Список прокси'), 'socks5://proxy.invalid:1080');
+    await user.click(screen.getByRole('button', { name: 'Импортировать' }));
+    await waitFor(() => expect(mockedApi.importTelegramProxies).toHaveBeenCalledWith('socks5://proxy.invalid:1080'));
+    expect(await screen.findByText(/Импортировано: 1/)).toBeInTheDocument();
   });
 
   it('deletes a Telegram account and its session', async () => {
@@ -164,6 +243,39 @@ describe('TelegramAccounts', () => {
     await user.click(screen.getByRole('button', { name: 'Удалить аккаунт' }));
     await waitFor(() => expect(mockedApi.deleteTelegramAccount).toHaveBeenCalledWith(9));
     expect(await screen.findByText('Telegram-аккаунтов пока нет')).toBeInTheDocument();
+  });
+
+  it('shows explained account, proxy and delivery metrics only to an administrator', async () => {
+    const user = userEvent.setup();
+    render(<TelegramAccounts isAdmin />);
+
+    expect(await screen.findByRole('heading', { name: 'Мониторинг Telegram' })).toBeInTheDocument();
+    expect(screen.getByText('@sender')).toBeInTheDocument();
+    expect(screen.getByText('Работает')).toBeInTheDocument();
+    expect(screen.getByText('ID 5 · активен')).toBeInTheDocument();
+    const messages = screen.getByRole('group', { name: /Сообщения аккаунта \+79991234567/ });
+    expect(messages).toHaveTextContent('60 мин: 2');
+    expect(messages).toHaveTextContent('Сегодня: 3');
+    expect(messages).toHaveTextContent('Всего: 5');
+    const authors = screen.getByRole('group', { name: /Авторы аккаунта \+79991234567/ });
+    expect(authors).toHaveTextContent('60 мин: 1');
+    expect(authors).toHaveTextContent('Сегодня: 2');
+    expect(authors).toHaveTextContent('Всего: 4');
+
+    const help = screen.getByRole('button', { name: 'Подсказка: Работают сейчас' });
+    await user.hover(help);
+    const tooltip = screen.getByText(/Только они доступны воркеру для отправки/);
+    expect(tooltip).toHaveClass('fixed', 'block');
+    expect(help).toHaveAttribute('aria-expanded', 'true');
+    help.focus();
+    expect(help).toHaveFocus();
+    expect(help).toHaveAttribute('aria-describedby');
+
+    const table = screen.getByRole('table');
+    expect(table).toHaveClass('table-fixed');
+    expect(table).not.toHaveClass('min-w-[1120px]');
+    expect(table.parentElement).not.toHaveClass('overflow-x-auto');
+    expect(mockedApi.getTelegramMonitoring).toHaveBeenCalledTimes(1);
   });
 });
 

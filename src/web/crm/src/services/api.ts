@@ -635,18 +635,93 @@ export interface TelegramAccountItem {
   login: string;
   username: string | null;
   brand_id: number | null;
-  status: 'awaiting_code' | 'awaiting_password' | 'ok' | 'error';
+  status: 'awaiting_code' | 'awaiting_password' | 'code_request_queued' | 'code_request_in_progress' | 'proxy_error' | 'auth_error' | 'ok' | 'error';
   action_required: 'code' | 'password' | null;
   platform: 'telegram';
   provider: 'telethon';
   rotation_enabled: boolean;
   created_at: string;
   updated_at: string;
+  proxy_assigned?: boolean;
+  retry_at?: string | null;
 }
 
 export interface TelegramAccountPayload {
   phone: string;
   brand_id?: number;
+}
+
+export interface TelegramBulkResult {
+  accounts: TelegramAccountItem[];
+  rejected: { value: string; reason: string }[];
+  available_proxies: number;
+}
+
+export interface TelegramProxyPool {
+  total: number;
+  available: number;
+  assigned: number;
+  disabled: number;
+}
+
+export interface TelegramProxyImportResult {
+  imported: number;
+  duplicates: number;
+  rejected: number;
+  available: number;
+}
+
+export interface TelegramMessageMetrics {
+  messages_total: number;
+  messages_last_hour: number;
+  messages_today: number;
+  authors_total: number;
+  authors_last_hour: number;
+  authors_today: number;
+  last_sent_at: string | null;
+}
+
+export interface TelegramMonitoringAccount {
+  id: number;
+  phone: string;
+  username: string | null;
+  status: string;
+  authorized: boolean;
+  working: boolean;
+  proxy_id: number | null;
+  proxy_enabled: boolean;
+  last_seen_at: string | null;
+  last_error_code: string | null;
+  metrics: TelegramMessageMetrics;
+}
+
+export interface TelegramMonitoring {
+  profile_id: number;
+  generated_at: string;
+  health_stale_after_seconds: number;
+  hour_start: string;
+  day_start: string;
+  totals: {
+    accounts_total: number;
+    authorized: number;
+    working: number;
+    needs_attention: number;
+    with_proxy: number;
+    messages_total: number;
+    messages_last_hour: number;
+    messages_today: number;
+    authors_total: number;
+    authors_last_hour: number;
+    authors_today: number;
+  };
+  proxies: {
+    total: number;
+    available: number;
+    assigned: number;
+    assigned_to_profile: number;
+    disabled: number;
+  };
+  accounts: TelegramMonitoringAccount[];
 }
 
 export interface TelegramAccountDeleteResult {
@@ -1087,6 +1162,22 @@ export const api = {
 
   async confirmTelegramAccount(accountId: number, payload: { code?: string; password?: string }): Promise<TelegramAccountItem> {
     return request<TelegramAccountItem>(`/telegram-accounts/${accountId}/confirm`, { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async bulkAddTelegramAccounts(payload: { content: string; brand_id?: number }): Promise<TelegramBulkResult> {
+    return request<TelegramBulkResult>('/telegram-accounts/bulk', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async getTelegramMonitoring(): Promise<TelegramMonitoring> {
+    return request<TelegramMonitoring>('/telegram-accounts/monitoring');
+  },
+
+  async getTelegramProxyPool(): Promise<TelegramProxyPool> {
+    return request<TelegramProxyPool>('/telegram-accounts/proxy-pool');
+  },
+
+  async importTelegramProxies(content: string): Promise<TelegramProxyImportResult> {
+    return request<TelegramProxyImportResult>('/telegram-accounts/proxy-pool/import', { method: 'POST', body: JSON.stringify({ content }) });
   },
 
   async deleteTelegramAccount(accountId: number): Promise<TelegramAccountDeleteResult> {

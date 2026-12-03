@@ -182,6 +182,11 @@ class Settings(BaseSettings):
         default=Path("var/lib/telegram-contact-pipeline/pipeline.sqlite3"),
         description="SQLite store for session-scoped Telegram peer resolution",
     )
+    telegram_encryption_key: str | None = Field(
+        default=None,
+        description="Base64-encoded key for Telegram proxy and authorization-state encryption",
+    )
+    telegram_code_concurrency: int = Field(default=2, ge=1, le=10)
     posts_limit: int = Field(
         default=10,
         description="Maximum number of posts to fetch per channel",

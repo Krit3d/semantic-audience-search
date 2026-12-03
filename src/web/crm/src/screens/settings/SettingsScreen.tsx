@@ -264,7 +264,7 @@ export default function SettingsScreen({ user, onOpenBrand, onUserUpdated }: {
           />
         )}
 
-        {!loading && !error && open === 'accounts' && <CommunicationAccounts />}
+        {!loading && !error && open === 'accounts' && <CommunicationAccounts isAdmin={user?.is_admin === true} />}
       </div>
 
       {newBrandOpen && (

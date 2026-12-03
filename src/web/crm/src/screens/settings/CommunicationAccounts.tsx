@@ -5,7 +5,7 @@ import TelegramAccounts from './TelegramAccounts';
 
 type AccountPlatform = 'instagram' | 'telegram';
 
-export default function CommunicationAccounts() {
+export default function CommunicationAccounts({ isAdmin = false }: { isAdmin?: boolean }) {
   const [platform, setPlatform] = useState<AccountPlatform>('instagram');
 
   const tabClass = (active: boolean) =>
@@ -30,7 +30,7 @@ export default function CommunicationAccounts() {
         </div>
       </div>
       <div id={platform === 'instagram' ? 'instagram-accounts-panel' : 'telegram-accounts-panel'} role="tabpanel">
-        {platform === 'instagram' ? <InstagramAccounts embedded /> : <TelegramAccounts />}
+        {platform === 'instagram' ? <InstagramAccounts embedded /> : <TelegramAccounts isAdmin={isAdmin} />}
       </div>
     </section>
   );

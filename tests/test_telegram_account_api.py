@@ -49,6 +49,17 @@ class FakeTelegramService:
         self.calls.append(args)
         return self.response()
 
+    async def add_accounts(self, *args):
+        self.calls.append(args)
+        return {"accounts": [self.response()], "rejected": [], "available_proxies": 9}
+
+    async def proxy_pool(self):
+        return {"total": 10, "available": 9, "assigned": 1, "disabled": 0}
+
+    async def import_proxies(self, *args):
+        self.calls.append(args)
+        return {"imported": 1, "duplicates": 0, "rejected": 0, "available": 9}
+
     async def confirm_account(self, *args):
         self.calls.append(args)
         status = "awaiting_password" if args[-1] is None else "ok"
@@ -96,10 +107,24 @@ async def test_add_account_accepts_only_phone_and_brand() -> None:
 
 
 @pytest.mark.asyncio
+async def test_bulk_add_accepts_phone_list_content() -> None:
+    service = FakeTelegramService()
+    transport = httpx.ASGITransport(app=make_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/crm/telegram-accounts/bulk",
+            json={"content": "79991234567\n8 (999) 123-45-68", "brand_id": 3},
+        )
+    assert response.status_code == 201
+    assert service.calls[0] == (11, "79991234567\n8 (999) 123-45-68", 3)
+    assert response.json()["available_proxies"] == 9
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("payload", "field"),
     [
-        ({"phone": "79991234567"}, "phone"),
+        ({"phone": "not-a-phone"}, "phone"),
         ({"phone": "+79991234567", "api_id": 1}, "api_id"),
         ({"phone": "+79991234567", "api_hash": "hash"}, "api_hash"),
         ({"phone": "+79991234567", "proxy_url": "socks5://proxy.invalid"}, "proxy_url"),

@@ -622,6 +622,14 @@ class CreatorMessage(Base):
         Index("ix_creator_messages_deal_id", "deal_id"),
         Index("ix_creator_messages_account_channel", "account_id", "channel_type"),
         Index("ix_creator_messages_thread_created", "thread_id", "created_at", "id"),
+        Index(
+            "ix_creator_messages_telegram_sender_sent",
+            "sender_account_id",
+            text("COALESCE(sent_at, created_at)"),
+            postgresql_where=text(
+                "channel_type = 'telegram' AND sender_type = 'user'",
+            ),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -653,6 +661,7 @@ class CreatorMessage(Base):
     channel_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
     channel_target: Mapped[str | None] = mapped_column(String(255), nullable=True)
     external_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     media_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -1248,6 +1257,19 @@ class UserInstagramAccount(Base):
     brand: Mapped["Brand | None"] = relationship()
 
 
+class TelegramProxyEndpoint(Base):
+    __tablename__ = "telegram_proxy_endpoints"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    url_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    url_nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    region: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+
+
 class SenderAccount(Base):
     __tablename__ = "sender_accounts"
     __table_args__ = (
@@ -1278,6 +1300,7 @@ class SenderAccount(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     brand_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("brands.id", ondelete="SET NULL"), nullable=True, index=True)
     legacy_account_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("user_instagram_accounts.id", ondelete="SET NULL"), nullable=True, unique=True)
+    telegram_proxy_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("telegram_proxy_endpoints.id", ondelete="RESTRICT"), nullable=True, unique=True)
     platform: Mapped[str] = mapped_column(String(30), default="instagram", server_default="instagram", nullable=False)
     provider: Mapped[str] = mapped_column(String(30), default="bridgit", server_default="bridgit", nullable=False)
     login: Mapped[str] = mapped_column(String(254), nullable=False)
@@ -1285,6 +1308,10 @@ class SenderAccount(Base):
     country: Mapped[str | None] = mapped_column(String(2), nullable=True)
     password_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     password_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    auth_phone_code_hash_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    auth_phone_code_hash_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    auth_code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auth_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="in_queue", server_default="in_queue", nullable=False)
     rotation_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     last_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

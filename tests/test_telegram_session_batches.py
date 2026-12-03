@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -111,3 +112,20 @@ def test_private_session_overrides_do_not_require_phone_numbers_in_source() -> N
     assert healthy[healthy.index("--adaptive-resolve-daily-limit") + 1] == "200"
     assert recovery[recovery.index("--adaptive-resolve-hourly-limit") + 1] == "10"
     assert recovery[recovery.index("--adaptive-resolve-daily-limit") + 1] == "100"
+
+
+def test_daily_220_rollout_preserves_exception_and_healthy_balanced_profile() -> None:
+    from scripts.run_telegram_session_batches import _execution_args
+
+    overrides = json.loads(
+        (Path(__file__).resolve().parents[1] / "sessions" / "telegram_outreach_pool" / "session-overrides.json").read_text()
+    )
+    batches = build_batches([Path(f"{index:02d}.session") for index in range(12)])
+    for name, settings in overrides.items():
+        args = _execution_args(batches[0], True, f"/pool/{name}", overrides)
+        expected = "200" if name == "+447509783460.session" else "220"
+        assert args[args.index("--adaptive-resolve-daily-limit") + 1] == expected
+    for name in ("+79114795225.session", "+79311110378.session"):
+        args = _execution_args(batches[1], True, f"/pool/{name}", overrides)
+        assert args[args.index("--adaptive-resolve-hourly-limit") + 1] == "20"
+        assert args[args.index("--adaptive-resolve-daily-limit") + 1] == "220"

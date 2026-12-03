@@ -9,10 +9,15 @@ from pydantic import Field
 
 from src.api.services.telegram_accounts import TelegramAccountService, TelegramAccountServiceError
 from src.api.telegram_schemas import (
+    TelegramAccountBulkRequest,
+    TelegramAccountBulkResponse,
     TelegramAccountConfirmRequest,
     TelegramAccountCreateRequest,
     TelegramAccountDeleteResponse,
     TelegramAccountResponse,
+    TelegramProxyImportRequest,
+    TelegramProxyImportResponse,
+    TelegramProxyPoolResponse,
 )
 from src.config.config import MEDIA_DIR, Settings
 from src.db.database import Database
@@ -30,6 +35,10 @@ class TelegramBridgeCreateRequest(TelegramAccountCreateRequest):
 
 
 class TelegramBridgeConfirmRequest(TelegramAccountConfirmRequest):
+    user_id: int = Field(strict=True, gt=0)
+
+
+class TelegramBridgeBulkRequest(TelegramAccountBulkRequest):
     user_id: int = Field(strict=True, gt=0)
 
 
@@ -134,6 +143,27 @@ async def bridge_add_telegram_account(
     request: Request,
 ) -> TelegramAccountResponse:
     return await _telegram_service(request).add_account(payload.user_id, payload.phone, payload.brand_id)
+
+
+@app.post("/internal/telegram-accounts/bulk", response_model=TelegramAccountBulkResponse)
+async def bridge_bulk_add_telegram_accounts(
+    payload: TelegramBridgeBulkRequest,
+    request: Request,
+) -> TelegramAccountBulkResponse:
+    return await _telegram_service(request).add_accounts(payload.user_id, payload.content, payload.brand_id)
+
+
+@app.get("/internal/telegram-accounts/proxy-pool", response_model=TelegramProxyPoolResponse)
+async def bridge_telegram_proxy_pool(request: Request) -> TelegramProxyPoolResponse:
+    return await _telegram_service(request).proxy_pool()
+
+
+@app.post("/internal/telegram-accounts/proxy-pool/import", response_model=TelegramProxyImportResponse)
+async def bridge_import_telegram_proxies(
+    payload: TelegramProxyImportRequest,
+    request: Request,
+) -> TelegramProxyImportResponse:
+    return await _telegram_service(request).import_proxies(payload.content)
 
 
 @app.get("/internal/telegram-accounts/{account_id}", response_model=TelegramAccountResponse)

@@ -92,3 +92,26 @@ async def test_german_bridge_requires_secret_and_uses_local_service(monkeypatch)
     assert forbidden.status_code == 403
     assert accepted.status_code == 200
     assert service.calls == [(11, "+79991234567", 3)]
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_sends_bulk_authorization_to_german() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == "http://100.0.0.2:8090/internal/telegram-accounts/bulk"
+        assert request.headers["X-Bridge-Secret"] == "bridge-secret"
+        assert await request.aread() == b'{"user_id":11,"content":"79991234567","brand_id":3}'
+        return httpx.Response(200, json={
+            "accounts": [account_response()],
+            "rejected": [],
+            "available_proxies": 8,
+        })
+
+    settings = SimpleNamespace(
+        media_bridge_url="http://100.0.0.2:8090",
+        media_bridge_secret="bridge-secret",
+        media_bridge_allowed_hosts=["100.0.0.2"],
+    )
+    service = TelegramAccountBridgeService(settings, transport=httpx.MockTransport(handler))
+    response = await service.add_accounts(11, "79991234567", 3)
+    assert response.accounts[0].id == 9
+    assert response.available_proxies == 8

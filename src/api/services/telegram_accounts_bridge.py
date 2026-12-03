@@ -6,8 +6,11 @@ import httpx
 
 from src.api.services.telegram_accounts import TelegramAccountServiceError
 from src.api.telegram_schemas import (
+    TelegramAccountBulkResponse,
     TelegramAccountDeleteResponse,
     TelegramAccountResponse,
+    TelegramProxyImportResponse,
+    TelegramProxyPoolResponse,
 )
 from src.utils.url_security import is_allowed_destination
 
@@ -120,6 +123,27 @@ class TelegramAccountBridgeService:
             json={"user_id": user_id, "code": code, "password": password},
         )
         return TelegramAccountResponse.model_validate(payload)
+
+    async def add_accounts(
+        self,
+        user_id: int,
+        content: str,
+        brand_id: int | None,
+    ) -> TelegramAccountBulkResponse:
+        payload = await self._request(
+            "POST",
+            "/bulk",
+            json={"user_id": user_id, "content": content, "brand_id": brand_id},
+        )
+        return TelegramAccountBulkResponse.model_validate(payload)
+
+    async def proxy_pool(self) -> TelegramProxyPoolResponse:
+        payload = await self._request("GET", "/proxy-pool")
+        return TelegramProxyPoolResponse.model_validate(payload)
+
+    async def import_proxies(self, content: str) -> TelegramProxyImportResponse:
+        payload = await self._request("POST", "/proxy-pool/import", json={"content": content})
+        return TelegramProxyImportResponse.model_validate(payload)
 
     async def delete_account(self, user_id: int, account_id: int) -> TelegramAccountDeleteResponse:
         payload = await self._request(

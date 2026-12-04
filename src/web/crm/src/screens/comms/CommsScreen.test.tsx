@@ -12,6 +12,7 @@ vi.mock('../../services/api', async () => {
       getCommunicationAccountAvailability: vi.fn(),
       getCommunications: vi.fn(),
       getCreatorMessages: vi.fn(),
+      getDealMessages: vi.fn(),
       getCreators: vi.fn(),
       initCommunication: vi.fn(),
       replaceDealChannel: vi.fn(),
@@ -70,6 +71,7 @@ beforeEach(() => {
   Object.defineProperty(Element.prototype, 'scrollTo', { value: vi.fn(), writable: true });
   mockedApi.getCommunications.mockResolvedValue([]);
   mockedApi.getCreatorMessages.mockResolvedValue([]);
+  mockedApi.getDealMessages.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -261,5 +263,24 @@ describe('CommsScreen Telegram account replacement', () => {
     fireEvent.click(replace);
 
     expect(mockedApi.replaceDealChannel).toHaveBeenCalledWith(21);
+  });
+});
+
+describe('CommsScreen deal stages', () => {
+  it('shows delivery using its stable stage id without changing the active deal', async () => {
+    mockedApi.getCommunicationAccountAvailability.mockResolvedValue(availability({ working_accounts: 1, has_working_account: true }));
+    mockedApi.getCommunications.mockResolvedValue([channel({
+      deal_id: 21,
+      stage: 5,
+      channel_type: 'telegram',
+      available_channels: [{ channel_type: 'telegram', channel_target: '@verified_author' }],
+    })]);
+    const activeDeal = { id: '21', authorId: '31', stage: 5, budget: 0 } as Deal;
+
+    render(<CommsScreen deals={[activeDeal]} user={null} onOpenSettings={vi.fn()} initialAuthorId="31" initialDealId="21" />);
+
+    expect(await screen.findByText('Доставка')).toBeInTheDocument();
+    expect(mockedApi.getDealMessages).toHaveBeenCalledWith(21);
+    expect(screen.queryByText('Согласование ТЗ')).not.toBeInTheDocument();
   });
 });

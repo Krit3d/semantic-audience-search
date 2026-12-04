@@ -77,4 +77,12 @@ describe('DealPanel progress', () => {
     expect(container.querySelectorAll('.lucide-check')).toHaveLength(5);
     expect(screen.getByRole('button', { name: 'Создать повторную сделку' })).toBeInTheDocument();
   });
+
+  it('uses display order rather than numeric stage ids for delivery progress', () => {
+    const { container } = renderPanel(5);
+
+    expect(container.querySelectorAll('.lucide-check')).toHaveLength(2);
+    expect(screen.getByText('Доставка', { selector: 'span' })).toHaveClass('text-indigo-600');
+    expect(screen.getByText('Подписание договора', { selector: 'span' })).not.toHaveClass('text-indigo-600');
+  });
 });

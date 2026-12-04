@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Briefcase, MessageSquare, Archive, ArchiveRestore, ArrowDownRight, ArrowUpRight, StickyNote, FileText, TrendingUp, Target, X, Upload, Download, Trash2 } from 'lucide-react';
-import { fmtNum, fmtMoney, ARCHIVED_STAGE, getStage, STAGES, type Deal } from '../data';
+import { fmtNum, fmtMoney, ARCHIVED_STAGE, getStage, getStagePosition, SHORTLIST_STAGE, WORK_STAGES, type Deal } from '../data';
 import { Badge, Avatar, Card, Btn, useToast, Modal, inputCls } from '../components/ui';
 import { SocialIcon, PostThumb } from '../components/icons';
 import { LineChart, HBars } from '../components/charts';
@@ -417,7 +417,7 @@ export default function AuthorProfile({ authorId, deals, onBack, onNewDeal, onOp
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-[14px] font-extrabold text-gray-900 tabular-nums">{fmtMoney(d.budget)}</div>
-                    <div className="text-[11px] font-semibold text-gray-400">{d.stage === 0 ? ARCHIVED_STAGE.name : `Этап ${d.stage} из ${STAGES.length}`}</div>
+                    <div className="text-[11px] font-semibold text-gray-400">{d.stage === 0 ? ARCHIVED_STAGE.name : d.stage === SHORTLIST_STAGE ? getStage(d.stage).name : `Этап ${getStagePosition(d.stage)} из ${WORK_STAGES.length}`}</div>
                   </div>
                 </Card>
               ))}

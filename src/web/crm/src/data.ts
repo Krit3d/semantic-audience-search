@@ -39,13 +39,15 @@ export const STAGES = [
   { id: 7, name: 'Шорт-лист', color: '#8B5CF6', soft: '#F5F3FF' },
   { id: 1, name: 'Первичный контакт', color: '#64748B', soft: '#F1F5F9' },
   { id: 2, name: 'Переговоры', color: '#F97316', soft: '#FFF7ED' },
-  { id: 3, name: 'Согласование ТЗ', color: '#F59E0B', soft: '#FFFBEB' },
-  { id: 4, name: 'Подписание договора', color: '#6366F1', soft: '#EEF2FF' },
   { id: 5, name: 'Доставка', color: '#0EA5E9', soft: '#F0F9FF' },
+  { id: 4, name: 'Подписание договора', color: '#6366F1', soft: '#EEF2FF' },
+  { id: 3, name: 'Согласование ТЗ', color: '#F59E0B', soft: '#FFFBEB' },
   { id: 6, name: 'Контент создан', color: '#10B981', soft: '#ECFDF5' },
 ];
 
 export const SHORTLIST_STAGE = 7;
+export const WORK_STAGES = STAGES.filter(s => s.id !== SHORTLIST_STAGE);
+export const getStagePosition = (stage: number): number => WORK_STAGES.findIndex(s => s.id === stage) + 1;
 
 export interface Stage {
   id: number;

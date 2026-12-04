@@ -8,7 +8,7 @@ import signal
 from typing import Any
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import selectinload
 
 try:
@@ -174,7 +174,7 @@ class EmbeddingWorker:
 
     async def _mark_content_embedded(self, content_ids: list[int]) -> None:
         last_error: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(6):
             try:
                 async with self.db.async_session() as session:
                     await session.execute(
@@ -182,11 +182,11 @@ class EmbeddingWorker:
                     )
                     await session.commit()
                 return
-            except TimeoutError as exc:
+            except (TimeoutError, DBAPIError) as exc:
                 last_error = exc
                 wait = 2.0 * (attempt + 1)
                 logger.warning(
-                    "Timeout marking %d content items as embedded (attempt %d/3), retrying in %.1fs",
+                    "Timeout/lock marking %d content items as embedded (attempt %d/6), retrying in %.1fs",
                     len(content_ids), attempt + 1, wait,
                 )
                 await asyncio.sleep(wait)

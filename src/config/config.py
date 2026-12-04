@@ -293,6 +293,10 @@ class Settings(BaseSettings):
         default=3000,
         description="Minimum subscriber count for a creator account to be processed",
     )
+    creators_allow_low_followers: bool = Field(
+        default=False,
+        description="Allow explicit rejected-account reprocessing with 1..5000 Instagram followers",
+    )
     creators_status_threshold_hours: int = Field(
         default=24,
         description="Hours before a failed creator account can be re-processed",

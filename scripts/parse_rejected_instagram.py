@@ -42,6 +42,43 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+async def claim_wave(db: Database, args: argparse.Namespace, cursor: int, wave_limit: int):
+    for attempt in range(1, 6):
+        try:
+            async with db.async_session() as session:
+                rows = (await session.execute(text("""
+                    SELECT id, username FROM accounts
+                    WHERE platform = 'INSTAGRAM' AND status = 'rejected'
+                      AND subscribers_count BETWEEN 1 AND 5000
+                      AND id > :cursor
+                      AND (:chunks = 1 OR id % :chunks = :remainder)
+                    ORDER BY id LIMIT :limit
+                """), {
+                    "cursor": cursor, "chunks": args.chunks,
+                    "remainder": args.chunk - 1, "limit": wave_limit,
+                })).mappings().all()
+                if not rows:
+                    return cursor, None
+                next_cursor = int(rows[-1]["id"])
+                claimed = (await session.execute(text("""
+                    UPDATE accounts
+                    SET status = 'processing', processing_batch = NULL, updated_at = NOW()
+                    WHERE id = ANY(CAST(:ids AS bigint[]))
+                      AND platform = 'INSTAGRAM' AND status = 'rejected'
+                      AND subscribers_count BETWEEN 1 AND 5000
+                    RETURNING id, username
+                """), {"ids": [int(row["id"]) for row in rows]})).mappings().all()
+                await session.commit()
+                return next_cursor, claimed
+        except Exception as exc:
+            if attempt == 5:
+                raise
+            delay = 2 ** (attempt - 1)
+            logger.warning("Claim wave failed on attempt %d/5 (%s); retrying in %ds", attempt, type(exc).__name__, delay)
+            await asyncio.sleep(delay)
+    raise RuntimeError("unreachable")
+
+
 async def main(args: argparse.Namespace) -> int:
     base_settings = load_settings()
     setup_logging(base_settings.log_level)
@@ -71,35 +108,9 @@ async def main(args: argparse.Namespace) -> int:
         async with ScrapeCreatorsClient(settings) as client:
             while args.limit == 0 or processed < args.limit:
                 wave_limit = min(args.wave_size, args.limit - processed) if args.limit else args.wave_size
-                async with db.async_session() as session:
-                    rows = (await session.execute(text("""
-                        SELECT id, username
-                        FROM accounts
-                        WHERE platform = 'INSTAGRAM' AND status = 'rejected'
-                          AND subscribers_count BETWEEN 1 AND 5000
-                          AND id > :cursor
-                          AND (:chunks = 1 OR id % :chunks = :remainder)
-                        ORDER BY id
-                        LIMIT :limit
-                    """), {
-                        "cursor": cursor,
-                        "chunks": args.chunks,
-                        "remainder": args.chunk - 1,
-                        "limit": wave_limit,
-                    })).mappings().all()
-                    if not rows:
-                        break
-                    cursor = int(rows[-1]["id"])
-                    claimed = (await session.execute(text("""
-                        UPDATE accounts
-                        SET status = 'processing', processing_batch = NULL, updated_at = NOW()
-                        WHERE id = ANY(CAST(:ids AS bigint[]))
-                          AND platform = 'INSTAGRAM' AND status = 'rejected'
-                          AND subscribers_count BETWEEN 1 AND 5000
-                        RETURNING id, username
-                    """), {"ids": [int(row["id"]) for row in rows]})).mappings().all()
-                    await session.commit()
-
+                cursor, claimed = await claim_wave(db, args, cursor, wave_limit)
+                if claimed is None:
+                    break
                 if not claimed:
                     continue
 

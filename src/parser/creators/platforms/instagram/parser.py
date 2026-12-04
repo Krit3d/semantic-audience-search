@@ -254,7 +254,13 @@ class InstagramParser(BasePlatformParser):
                 list(profile.keys()),
             )
 
-        if not validate_follower_count(subscribers):
+        allow_low_followers = getattr(self.settings, "creators_allow_low_followers", False)
+        followers_valid = (
+            1 <= subscribers <= MIN_SUBSCRIBERS
+            if allow_low_followers
+            else validate_follower_count(subscribers)
+        )
+        if not followers_valid:
             logger.info(
                 "Instagram handle %s REJECTED: subscriber count %d is outside range [%d, %d].",
                 handle,

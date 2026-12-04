@@ -61,9 +61,10 @@ class CreatorsCoordinator:
         self.settings = settings
         self._shutdown_event = shutdown_event
         self.platform_filter: str | None = platform
-        self.min_subscribers: int = max(
-            settings.creators_min_subscribers,
-            MIN_SUBSCRIBERS,
+        self.min_subscribers: int = (
+            1
+            if getattr(settings, "creators_allow_low_followers", False)
+            else max(settings.creators_min_subscribers, MIN_SUBSCRIBERS)
         )
         self.status_threshold_hours: int = (
             settings.creators_status_threshold_hours

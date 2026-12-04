@@ -12,6 +12,7 @@ import BrandEditorScreen from './screens/settings/BrandEditorScreen';
 import AuthorProfile from './screens/AuthorProfile';
 import ContractWizard from './screens/ContractWizard';
 import SettingsScreen from './screens/settings/SettingsScreen';
+import SessionPoolScreen from './screens/SessionPoolScreen';
 import AnalyticsScreen from './screens/analytics/AnalyticsScreen';
 import Tickets from './screens/Tickets';
 import CommsScreen from './screens/comms/CommsScreen';
@@ -30,9 +31,9 @@ const resetTokenFromHash = (): string | null => {
 import PricingScreen from './screens/pricing/PricingScreen';
 import SupportScreen from './screens/SupportScreen';
 
-type Screen = 'search' | 'kanban' | 'deals' | 'author' | 'comms' | 'settings' | 'brand' | 'analytics' | 'tickets' | 'pricing' | 'support';
+type Screen = 'search' | 'kanban' | 'deals' | 'author' | 'comms' | 'settings' | 'brand' | 'analytics' | 'session-pool' | 'tickets' | 'pricing' | 'support';
 
-const SCREENS: Screen[] = ['search', 'kanban', 'deals', 'author', 'comms', 'settings', 'brand', 'analytics', 'tickets', 'pricing', 'support'];
+const SCREENS: Screen[] = ['search', 'kanban', 'deals', 'author', 'comms', 'settings', 'brand', 'analytics', 'session-pool', 'tickets', 'pricing', 'support'];
 
 const screenFromHash = (): Screen => {
   let seg = window.location.hash;
@@ -118,12 +119,12 @@ const dealIdFromHash = (): string | null => {
 
 const NAV_BY_SCREEN: Record<Screen, NavId> = {
   search: 'search', kanban: 'deals', deals: 'deals', comms: 'comms', analytics: 'analytics',
-  author: 'base', settings: 'settings', brand: 'settings', tickets: 'tickets',
+  author: 'base', settings: 'settings', brand: 'settings', 'session-pool': 'session-pool', tickets: 'tickets',
   pricing: 'pricing', support: 'support',
 };
 
 const HASH_BY_NAV: Record<NavId, Screen> = {
-  search: 'search', deals: 'kanban', comms: 'comms', analytics: 'analytics', base: 'settings', settings: 'settings', tickets: 'tickets',
+  search: 'search', deals: 'kanban', comms: 'comms', analytics: 'analytics', base: 'settings', settings: 'settings', 'session-pool': 'session-pool', tickets: 'tickets',
   pricing: 'pricing', support: 'support',
 };
 
@@ -151,7 +152,7 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
 
   const handleNavigate = (id: NavId) => {
     const target = HASH_BY_NAV[id];
-    if (target === 'tickets' && !isAdmin) return;
+    if ((target === 'tickets' || target === 'session-pool') && !isAdmin) return;
     window.location.hash = '#/' + target;
     setScreen(target);
   };
@@ -245,7 +246,9 @@ function Shell({ user, onLogout, onUserUpdated }: { user: Record<string, unknown
       {screen === 'analytics' && <AnalyticsScreen />}
       {screen === 'pricing' && <PricingScreen />}
       {screen === 'support' && <SupportScreen />}
-      {screen === 'tickets' && (isAdmin ? <Tickets /> : (
+      {(screen === 'session-pool' || screen === 'tickets') && (isAdmin ? (
+        screen === 'session-pool' ? <SessionPoolScreen /> : <Tickets />
+      ) : (
         <div className="h-full flex items-center justify-center">
           <div className="text-center">
             <div className="text-[40px] font-extrabold font-display text-gray-200">403</div>

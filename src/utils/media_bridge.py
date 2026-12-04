@@ -3,10 +3,26 @@ from pathlib import Path
 from urllib.parse import quote
 
 import aiofiles
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import Field
+from pydantic import BaseModel, Field
 
+from src.api.admin_session_schemas import (
+    AdminSessionAssignProxiesRequest,
+    AdminSessionAssignProxiesResponse,
+    AdminSessionBulkCreateRequest,
+    AdminSessionBulkCreateResponse,
+    AdminSessionConfirmRequest,
+    AdminSessionHeartbeatRequest,
+    AdminSessionImportResponse,
+    AdminSessionMoveRequest,
+    AdminSessionMutationResponse,
+    AdminSessionResponse,
+    AdminSessionUploadMetadata,
+)
+from src.api.services.admin_session_auth import AdminSessionAuthService
+from src.api.services.admin_session_files import MAX_CONFIG_BYTES, MAX_SESSION_BYTES
+from src.api.services.admin_session_pool import AdminSessionError
 from src.api.services.telegram_accounts import TelegramAccountService, TelegramAccountServiceError
 from src.api.telegram_schemas import (
     TelegramAccountBulkRequest,
@@ -70,6 +86,56 @@ async def telegram_service_error_handler(_: Request, error: TelegramAccountServi
     return JSONResponse(
         status_code=error.status_code,
         content={"detail": {"code": error.code, "message": error.message, "field": error.field}},
+    )
+
+
+class SessionRegisterRequest(BaseModel):
+    admin_id: int = Field(strict=True, gt=0)
+
+
+class SessionMoveRequest(AdminSessionMoveRequest):
+    admin_id: int = Field(strict=True, gt=0)
+
+
+class SessionEnabledRequest(BaseModel):
+    enabled: bool = Field(strict=True)
+    admin_id: int = Field(strict=True, gt=0)
+
+
+class SessionBulkCreateRequest(AdminSessionBulkCreateRequest):
+    admin_id: int = Field(strict=True, gt=0)
+
+
+class SessionAssignProxiesRequest(AdminSessionAssignProxiesRequest):
+    admin_id: int = Field(strict=True, gt=0)
+
+
+class SessionConfirmRequest(AdminSessionConfirmRequest):
+    admin_id: int = Field(strict=True, gt=0)
+
+
+def _session_pool_service(request: Request) -> AdminSessionAuthService:
+    settings = Settings()  # type: ignore[call-arg]
+    _check_secret(request, settings)
+    service = getattr(request.app.state, "admin_session_file_service", None)
+    if service is None:
+        service = AdminSessionAuthService(Database(settings.db_url), settings)
+        request.app.state.admin_session_file_service = service
+    return service
+
+
+def _idempotency_key(value: str = Header(alias="Idempotency-Key")) -> str:
+    normalized = value.strip()
+    if not 8 <= len(normalized) <= 100:
+        raise HTTPException(status_code=400, detail={"code": "invalid_idempotency_key", "message": "Invalid Idempotency-Key"})
+    return normalized
+
+
+@app.exception_handler(AdminSessionError)
+async def admin_session_error_handler(_: Request, error: AdminSessionError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content={"detail": {"code": error.code, "message": error.message}},
     )
 
 
@@ -196,6 +262,100 @@ async def bridge_delete_telegram_account(
     user_id: int = Query(gt=0),
 ) -> TelegramAccountDeleteResponse:
     return await _telegram_service(request).delete_account(user_id, account_id)
+
+
+@app.post("/internal/session-pool/register-existing", response_model=AdminSessionImportResponse)
+async def bridge_register_sessions(payload: SessionRegisterRequest, request: Request) -> AdminSessionImportResponse:
+    return await _session_pool_service(request).register_existing(payload.admin_id)
+
+
+@app.post("/internal/session-pool/upload", response_model=AdminSessionMutationResponse)
+async def bridge_upload_session(
+    request: Request,
+    session_file: UploadFile = File(...),
+    config_file: UploadFile = File(...),
+    metadata: str = Form(...),
+    admin_id: int = Form(...),
+    key: str = Depends(_idempotency_key),
+) -> AdminSessionMutationResponse:
+    parsed = AdminSessionUploadMetadata.model_validate_json(metadata)
+    session_content = await session_file.read(MAX_SESSION_BYTES + 1)
+    config_content = await config_file.read(MAX_CONFIG_BYTES + 1)
+    if len(session_content) > MAX_SESSION_BYTES or len(config_content) > MAX_CONFIG_BYTES:
+        raise HTTPException(status_code=413, detail={"code": "file_too_large", "message": "File too large"})
+    return await _session_pool_service(request).upload(
+        metadata={**parsed.model_dump(), "admin_id": admin_id},
+        session_content=session_content,
+        config_content=config_content,
+        admin_id=admin_id,
+        key=key,
+    )
+
+
+@app.post("/internal/session-pool/{session_id}/move", response_model=AdminSessionMutationResponse)
+async def bridge_move_session(
+    session_id: int,
+    payload: SessionMoveRequest,
+    request: Request,
+    key: str = Depends(_idempotency_key),
+) -> AdminSessionMutationResponse:
+    return await _session_pool_service(request).move(
+        session_id,
+        payload.destination,
+        payload.admin_id,
+        key,
+    )
+
+
+@app.post("/internal/session-pool/{session_id}/enabled", response_model=AdminSessionMutationResponse)
+async def bridge_set_session_enabled(
+    session_id: int,
+    payload: SessionEnabledRequest,
+    request: Request,
+    key: str = Depends(_idempotency_key),
+) -> AdminSessionMutationResponse:
+    return await _session_pool_service(request).set_enabled(
+        session_id,
+        payload.enabled,
+        payload.admin_id,
+        key,
+    )
+
+
+@app.post("/internal/session-pool/heartbeat", response_model=AdminSessionResponse)
+async def bridge_session_heartbeat(
+    payload: AdminSessionHeartbeatRequest,
+    request: Request,
+) -> AdminSessionResponse:
+    return await _session_pool_service(request).heartbeat(payload.model_dump())
+
+
+@app.post("/internal/session-pool/assign-proxies", response_model=AdminSessionAssignProxiesResponse)
+async def bridge_assign_proxies(payload: SessionAssignProxiesRequest, request: Request) -> AdminSessionAssignProxiesResponse:
+    return await _session_pool_service(request).assign_proxies(payload.session_ids, payload.admin_id)
+
+
+@app.post("/internal/session-pool/bulk", response_model=AdminSessionBulkCreateResponse)
+async def bridge_bulk_create_sessions(payload: SessionBulkCreateRequest, request: Request) -> AdminSessionBulkCreateResponse:
+    return await _session_pool_service(request).bulk_create(payload.phones, payload.location, payload.admin_id)
+
+
+@app.post("/internal/session-pool/{session_id}/request-code", response_model=AdminSessionResponse)
+async def bridge_request_session_code(
+    session_id: int,
+    payload: SessionRegisterRequest,
+    request: Request,
+) -> AdminSessionResponse:
+    return await _session_pool_service(request).request_new_code(session_id)
+
+
+@app.post("/internal/session-pool/{session_id}/confirm", response_model=AdminSessionMutationResponse)
+async def bridge_confirm_session(
+    session_id: int,
+    payload: SessionConfirmRequest,
+    request: Request,
+) -> AdminSessionMutationResponse:
+    return await _session_pool_service(request).confirm(session_id, payload.code, payload.password)
 
 
 if __name__ == "__main__":

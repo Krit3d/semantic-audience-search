@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Awaitable, cast
@@ -20,6 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import httpx
 from telethon import TelegramClient
 from telethon.errors import RPCError
 from telethon.network.connection.tcpintermediate import ConnectionTcpIntermediate
@@ -38,6 +40,33 @@ from src.config.config import load_settings
 from src.utils.proxy import build_telethon_proxy
 
 logger = logging.getLogger("telegram_contact_worker")
+
+SESSION_POOL_HEARTBEAT_S = 30.0
+
+
+async def _heartbeat(settings: Any, session_name: str, processed: int, validations: int, error: str | None = None) -> None:
+    secret = getattr(settings, "media_bridge_secret", None)
+    if not secret:
+        return
+    base_url = os.getenv("SESSION_POOL_BRIDGE_URL", "http://media_bridge:8090").rstrip("/")
+    payload = {
+        "storage_name": session_name,
+        "location": "contact",
+        "processed_total": processed,
+        "validations_total": validations,
+        "last_error_code": error,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.post(
+                f"{base_url}/internal/session-pool/heartbeat",
+                headers={"X-Bridge-Secret": secret},
+                json=payload,
+            )
+        if response.is_error:
+            logger.warning("Session pool heartbeat rejected: HTTP %s", response.status_code)
+    except httpx.HTTPError as exc:
+        logger.warning("Session pool heartbeat unavailable: %s", type(exc).__name__)
 
 
 def _evidence_json(contact: Any) -> str:
@@ -162,6 +191,7 @@ async def run(args: argparse.Namespace) -> int:
     if not isinstance(proxy_url, str) or not proxy_url.strip():
         raise ValueError("A proxy is required; direct connections are forbidden")
 
+    settings = load_settings()
     store = TelegramContactStore(args.store)
     client = _client(session_file, config, proxy_url)
     session_name = session_file.name
@@ -182,12 +212,17 @@ async def run(args: argparse.Namespace) -> int:
     )
     processed = 0
     validations = 0
+    last_heartbeat = 0.0
     try:
         # These are local client lifecycle operations, not Telegram API requests.
         await client.connect()
         if not await client.is_user_authorized():
             raise RuntimeError("Telethon session is not authorized")
+        await _heartbeat(settings, session_name, processed, validations)
         while processed < args.limit or args.limit <= 0:
+            if time.monotonic() - last_heartbeat >= SESSION_POOL_HEARTBEAT_S:
+                await _heartbeat(settings, session_name, processed, validations)
+                last_heartbeat = time.monotonic()
             did_work = False
             if not args.no_validation and await _validate(client, safety, store, session_name):
                 validations += 1

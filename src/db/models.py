@@ -1432,3 +1432,93 @@ class DealTask(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AdminTelegramSession(Base):
+    __tablename__ = "admin_telegram_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "location IN ('pool', 'contact', 'crawler', 'parser')",
+            name="ck_admin_telegram_sessions_location",
+        ),
+        CheckConstraint(
+            "status IN ('available', 'assigned', 'paused', 'maintenance', 'error')",
+            name="ck_admin_telegram_sessions_status",
+        ),
+        Index("ix_admin_telegram_sessions_location_status", "location", "status"),
+        Index("ix_admin_telegram_sessions_heartbeat", "last_heartbeat_at"),
+        Index(
+            "uq_admin_telegram_sessions_storage",
+            "location",
+            "storage_name",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    alias: Mapped[str] = mapped_column(String(100), nullable=False)
+    storage_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    phone_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    phone_prefix: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    phone_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    phone_fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    session_fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    proxy_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    proxy_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    proxy_display: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    location: Mapped[str] = mapped_column(String(30), default="pool", server_default="pool", nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="available", server_default="available", nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    restart_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    processed_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
+    validations_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class AdminTelegramSessionOperation(Base):
+    __tablename__ = "admin_telegram_session_operations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    idempotency_key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    session_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("admin_telegram_sessions.id", ondelete="RESTRICT"), nullable=False, index=True)
+    type: Mapped[str] = mapped_column(String(30), nullable=False)
+    destination: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="running", server_default="running", nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class AdminTelegramProxy(Base):
+    __tablename__ = "admin_telegram_proxies"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    url_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    url_nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    display: Mapped[str] = mapped_column(String(255), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+
+
+AdminTelegramSession.telegram_proxy_id: Mapped[int | None] = mapped_column(
+    BigInteger,
+    ForeignKey("admin_telegram_proxies.id", ondelete="SET NULL"),
+    nullable=True,
+    unique=True,
+)
+AdminTelegramSession.auth_status: Mapped[str] = mapped_column(String(30), default="ok", server_default="ok", nullable=False)
+AdminTelegramSession.auth_phone_code_hash_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+AdminTelegramSession.auth_phone_code_hash_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+AdminTelegramSession.auth_code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+AdminTelegramSession.auth_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+AdminTelegramSession.last_auth_error: Mapped[str | None] = mapped_column(String(100), nullable=True)

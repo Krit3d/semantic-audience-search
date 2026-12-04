@@ -731,6 +731,92 @@ export interface TelegramAccountDeleteResult {
   was_last_account: boolean;
 }
 
+export type AdminSessionLocation = 'pool' | 'contact' | 'crawler' | 'parser';
+
+export interface AdminTelegramSession {
+  id: number;
+  alias: string;
+  phone_mask: string;
+  proxy_display: string | null;
+  location: AdminSessionLocation;
+  status: 'available' | 'assigned' | 'paused' | 'maintenance' | 'error';
+  enabled: boolean;
+  health: 'online' | 'offline' | 'unknown' | 'paused' | 'error';
+  restart_required: boolean;
+  last_heartbeat_at: string | null;
+  last_error_code: string | null;
+  processed_total: number;
+  validations_total: number;
+  auth_status: 'queued' | 'in_progress' | 'awaiting_code' | 'awaiting_password' | 'error' | 'ok';
+  last_auth_error: string | null;
+}
+
+export interface AdminSessionListResponse {
+  summary: {
+    total: number;
+    available: number;
+    assigned: number;
+    paused: number;
+    errors: number;
+    online: number;
+    restart_required: number;
+  };
+  sessions: AdminTelegramSession[];
+}
+
+export interface AdminSessionMutationResponse {
+  session: AdminTelegramSession;
+  duplicate: boolean;
+}
+
+export interface AdminSessionImportResponse {
+  imported: number;
+  duplicates: number;
+  rejected: number;
+  sessions: AdminTelegramSession[];
+}
+
+export interface AdminProxyItem {
+  id: number;
+  display: string;
+  enabled: boolean;
+  health: 'online' | 'offline' | 'unknown' | 'error' | 'disabled';
+  assigned_session_id: number | null;
+  assigned_alias: string | null;
+  assigned_location: AdminSessionLocation | null;
+  last_check_at: string | null;
+  last_error_code: string | null;
+}
+
+export interface AdminProxyListResponse {
+  summary: {
+    total: number;
+    available: number;
+    assigned: number;
+    disabled: number;
+    online: number;
+  };
+  proxies: AdminProxyItem[];
+}
+
+export interface AdminProxyImportResponse {
+  imported: number;
+  duplicates: number;
+  rejected: number;
+  total: number;
+  available: number;
+}
+
+export interface AdminSessionAssignProxiesResponse {
+  sessions: AdminTelegramSession[];
+  rejected: { session_id: string; reason: string }[];
+}
+
+export interface AdminSessionBulkCreateResponse {
+  accounts: AdminTelegramSession[];
+  rejected: { value: string; reason: string }[];
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly field?: string | null) {
     super(message);
@@ -739,7 +825,8 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}, baseUrl: string = API_BASE): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as Record<string, string> | undefined) };
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+  if (!(init.body instanceof FormData)) headers['Content-Type'] = 'application/json';
   const token = localStorage.getItem(TOKEN_KEY);
   if (token) headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
@@ -1182,6 +1269,88 @@ export const api = {
 
   async deleteTelegramAccount(accountId: number): Promise<TelegramAccountDeleteResult> {
     return request<TelegramAccountDeleteResult>(`/telegram-accounts/${accountId}`, { method: 'DELETE' });
+  },
+
+  async getAdminTelegramSessions(): Promise<AdminSessionListResponse> {
+    return request<AdminSessionListResponse>('/admin/telegram-sessions', {}, ROOT_API_URL);
+  },
+
+  async registerAdminTelegramSessions(): Promise<AdminSessionImportResponse> {
+    return request<AdminSessionImportResponse>('/admin/telegram-sessions/register-existing', { method: 'POST', body: '{}' }, ROOT_API_URL);
+  },
+
+  async uploadAdminTelegramSession(payload: {
+    alias: string;
+    phone: string;
+    location: AdminSessionLocation;
+    proxy_url: string;
+    session_file: File;
+    config_file: File;
+  }): Promise<AdminSessionMutationResponse> {
+    const body = new FormData();
+    body.set('alias', payload.alias);
+    body.set('phone', payload.phone);
+    body.set('location', payload.location);
+    body.set('proxy_url', payload.proxy_url);
+    body.set('session_file', payload.session_file);
+    body.set('config_file', payload.config_file);
+    return request<AdminSessionMutationResponse>('/admin/telegram-sessions/upload', {
+      method: 'POST',
+      body,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+    }, ROOT_API_URL);
+  },
+
+  async moveAdminTelegramSession(sessionId: number, destination: AdminSessionLocation): Promise<AdminSessionMutationResponse> {
+    return request<AdminSessionMutationResponse>(`/admin/telegram-sessions/${sessionId}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ destination }),
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+    }, ROOT_API_URL);
+  },
+
+  async setAdminTelegramSessionEnabled(sessionId: number, enabled: boolean): Promise<AdminSessionMutationResponse> {
+    return request<AdminSessionMutationResponse>(`/admin/telegram-sessions/${sessionId}/enabled`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+    }, ROOT_API_URL);
+  },
+
+  async getAdminTelegramProxies(): Promise<AdminProxyListResponse> {
+    return request<AdminProxyListResponse>('/admin/telegram-proxies', {}, ROOT_API_URL);
+  },
+
+  async importAdminTelegramProxies(content: string): Promise<AdminProxyImportResponse> {
+    return request<AdminProxyImportResponse>('/admin/telegram-proxies/import', {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }, ROOT_API_URL);
+  },
+
+  async assignAdminTelegramProxies(sessionIds: number[]): Promise<AdminSessionAssignProxiesResponse> {
+    return request<AdminSessionAssignProxiesResponse>('/admin/telegram-sessions/assign-proxies', {
+      method: 'POST',
+      body: JSON.stringify({ session_ids: sessionIds }),
+    }, ROOT_API_URL);
+  },
+
+  async bulkCreateAdminTelegramSessions(phones: string, location: AdminSessionLocation, concurrency = 4): Promise<AdminSessionBulkCreateResponse> {
+    return request<AdminSessionBulkCreateResponse>('/admin/telegram-sessions/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ phones, location, concurrency }),
+    }, ROOT_API_URL);
+  },
+
+  async confirmAdminTelegramSession(sessionId: number, payload: { code?: string; password?: string }): Promise<AdminSessionMutationResponse> {
+    return request<AdminSessionMutationResponse>(`/admin/telegram-sessions/${sessionId}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }, ROOT_API_URL);
+  },
+
+  async requestNewAdminTelegramSessionCode(sessionId: number): Promise<AdminTelegramSession> {
+    return request<AdminTelegramSession>(`/admin/telegram-sessions/${sessionId}/request-code`, { method: 'POST', body: '{}' }, ROOT_API_URL);
   },
 
   getCurrentUser(): Record<string, unknown> | null {

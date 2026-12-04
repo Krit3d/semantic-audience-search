@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { KanbanSquare, MessageCircle, BarChart3, LifeBuoy, Loader2, LogOut, Search, ChevronRight, CreditCard, Cookie } from 'lucide-react';
+import { KanbanSquare, MessageCircle, BarChart3, LifeBuoy, Loader2, LogOut, Search, ChevronRight, CreditCard, Cookie, Database } from 'lucide-react';
 import { api, userName, type SubscriptionStatusInfo } from '../services/api';
 import { planTitle } from '../screens/pricing/planMeta';
 import TrialReminderBanner from '../components/TrialReminderBanner';
 
-export type NavId = 'search' | 'deals' | 'comms' | 'analytics' | 'base' | 'settings' | 'tickets' | 'pricing' | 'support';
+export type NavId = 'search' | 'deals' | 'comms' | 'analytics' | 'base' | 'settings' | 'session-pool' | 'tickets' | 'pricing' | 'support';
 
 const NAV: { id: NavId; label: string; icon: ReactNode }[] = [
   { id: 'search', label: 'Поиск авторов', icon: <Search size={20} strokeWidth={1.8} /> },
@@ -83,7 +83,13 @@ export function AppLayout({ active, user, isAdmin, onNavigate, onLogout, onNewDe
         </nav>
 
         {isAdmin && (
-          <div className="px-3 pb-2">
+          <div className="px-3 pb-2 flex flex-col gap-0.5">
+            <button type="button" onClick={() => onNavigate('session-pool')}
+              className={`w-full flex items-center gap-3 px-3.5 h-10 rounded-xl text-[13px] font-semibold transition-colors ${
+                active === 'session-pool' ? 'bg-brand-50 text-brand-700' : 'text-[#4b5563] hover:bg-slate-50'}`}>
+              <span className={active === 'session-pool' ? 'text-brand-500' : 'text-muted'}><Database size={16} /></span>
+              Пул Telegram-сессий
+            </button>
             <button type="button" onClick={() => onNavigate('tickets')}
               className={`w-full flex items-center gap-3 px-3.5 h-10 rounded-xl text-[13px] font-semibold transition-colors ${
                 active === 'tickets' ? 'bg-brand-50 text-brand-700' : 'text-[#4b5563] hover:bg-slate-50'}`}>

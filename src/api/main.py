@@ -20,7 +20,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from src.api.routers import search, health, crm, support, billing
+from src.api.routers import search, health, crm, support, billing, admin
 from src.api.services.crm_client import TwentyCrmClient
 from src.api.services.trial_notifications import run_trial_reminder_loop
 from src.config.config import MEDIA_DIR, load_settings
@@ -232,6 +232,7 @@ app.add_middleware(
         "X-Requested-With",
         "X-Bridge-Secret",
         "X-Internal-Token",
+        "Idempotency-Key",
     ],
 )
 
@@ -240,6 +241,7 @@ app.include_router(search.router, prefix="/api/v1/search")
 app.include_router(crm.router, prefix="/api/v1")
 app.include_router(support.router, prefix="/api/v1")
 app.include_router(billing.router, prefix="/api/v1")
+app.include_router(admin.router, prefix="/api/v1")
 
 
 def _render_search_index(settings) -> HTMLResponse:

@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 import random
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+import httpx
 
 try:
     import numpy as np
@@ -158,6 +161,41 @@ class BaseTelegramWorker:
         # Track last proxy rotation time to avoid excessive rotations
         self._last_rotation_time = 0
         self._rotation_cooldown_s = 300  # 5 minutes between rotations minimum
+        self._pool_location = {
+            "telegram_outreach_pool": "contact",
+            "crawler": "crawler",
+            "parser": "parser",
+        }.get(self.session_path.parent.name)
+        self._last_pool_heartbeat = 0.0
+
+    async def _session_pool_heartbeat(self) -> None:
+        if self._pool_location is None:
+            return
+        now = time.monotonic()
+        if now - self._last_pool_heartbeat < 30.0:
+            return
+        secret = getattr(self.settings, "media_bridge_secret", None)
+        if not secret:
+            return
+        base_url = os.getenv("SESSION_POOL_BRIDGE_URL", "http://media_bridge:8090").rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.post(
+                    f"{base_url}/internal/session-pool/heartbeat",
+                    headers={"X-Bridge-Secret": secret},
+                    json={
+                        "storage_name": self.session_path.name,
+                        "location": self._pool_location,
+                        "processed_total": int(getattr(self, "channels_parsed_count", 0) or 0),
+                        "validations_total": 0,
+                        "last_error_code": None,
+                    },
+                )
+            if response.is_error:
+                self.logger.warning("Session pool heartbeat rejected: HTTP %s", response.status_code)
+            self._last_pool_heartbeat = now
+        except httpx.HTTPError as error:
+            self.logger.warning("Session pool heartbeat unavailable: %s", type(error).__name__)
 
     def _calculate_heatup_factor(self) -> float:
         """Calculate the current heatup factor for organic session warmup.
@@ -398,6 +436,7 @@ class BaseTelegramWorker:
             )
 
         self.logger.info("Connected and authorized")
+        await self._session_pool_heartbeat()
 
     async def disconnect(self) -> None:
         """Disconnect the Telegram client if connected."""
@@ -463,6 +502,7 @@ class BaseTelegramWorker:
         self.last_activity = (
             time.time()
         )  # Update activity at start of safe_api_call
+        await self._session_pool_heartbeat()
 
         if network_retries is None:
             network_retries = self.settings.network_retries

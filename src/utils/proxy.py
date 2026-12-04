@@ -12,12 +12,12 @@ _PLAIN_PROXY_RE = re.compile(
 
 
 def normalize_proxy_url(proxy_url: str) -> str:
-    """Normalize common provider formats; schemeless proxies use HTTP."""
+    """Normalize common provider formats; schemeless proxies use SOCKS5."""
     value = proxy_url.strip()
     if not value or "://" in value:
         return value
     if "@" in value:
-        return f"http://{value}"
+        return f"socks5://{value}"
     match = _PLAIN_PROXY_RE.fullmatch(value)
     if match is None:
         return value
@@ -26,8 +26,8 @@ def normalize_proxy_url(proxy_url: str) -> str:
     username = match.group("username")
     password = match.group("password")
     if username is None:
-        return f"http://{host}:{port}"
-    return f"http://{username}:{password}@{host}:{port}"
+        return f"socks5://{host}:{port}"
+    return f"socks5://{username}:{password}@{host}:{port}"
 
 
 def build_telethon_proxy(proxy_url: str | None) -> dict[str, Any] | None:

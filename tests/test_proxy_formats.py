@@ -7,10 +7,10 @@ from src.utils.proxy import build_telethon_proxy, normalize_proxy_url
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("192.0.2.10:8080", "http://192.0.2.10:8080"),
-        ("192.0.2.10:8080:user:pass", "http://user:pass@192.0.2.10:8080"),
-        ("user:pass@192.0.2.10:8080", "http://user:pass@192.0.2.10:8080"),
-        ("[2001:db8::1]:8080:user:pass", "http://user:pass@[2001:db8::1]:8080"),
+        ("192.0.2.10:8080", "socks5://192.0.2.10:8080"),
+        ("192.0.2.10:8080:user:pass", "socks5://user:pass@192.0.2.10:8080"),
+        ("user:pass@192.0.2.10:8080", "socks5://user:pass@192.0.2.10:8080"),
+        ("[2001:db8::1]:8080:user:pass", "socks5://user:pass@[2001:db8::1]:8080"),
         ("socks5://user:pass@192.0.2.10:1080", "socks5://user:pass@192.0.2.10:1080"),
         ("http://192.0.2.10:8080", "http://192.0.2.10:8080"),
     ],
@@ -19,10 +19,11 @@ def test_proxy_url_formats_are_normalized(raw: str, expected: str) -> None:
     assert normalize_proxy_url(raw) == expected
 
 
-def test_colon_credentials_build_http_proxy() -> None:
+def test_colon_credentials_build_socks5_proxy() -> None:
     proxy = build_telethon_proxy("192.0.2.10:8080:user:pass")
     assert proxy is not None
-    assert proxy["proxy_type"] == ProxyType.HTTP
+    assert proxy["proxy_type"] == ProxyType.SOCKS5
+    assert proxy["rdns"] is True
     assert proxy["addr"] == "192.0.2.10"
     assert proxy["port"] == 8080
     assert proxy["username"] == "user"

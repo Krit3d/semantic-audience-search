@@ -367,7 +367,7 @@ function ProxyPoolModal({ onClose }: { onClose: () => void }) {
       </div>
       <div className="px-5 py-4 flex flex-col gap-3">
         {pool && <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-center text-[12px] font-semibold text-body">{[['Всего', pool.total], ['Свободно', pool.available], ['Закреплено', pool.assigned], ['Отключено', pool.disabled]].map(([label, value]) => <div key={label} className="rounded-lg bg-gray-50 px-2 py-3"><div className="text-[20px] text-ink">{value}</div>{label}</div>)}</div>}
-        <p className="m-0 text-[12.5px] text-muted">По одному прокси на строку: URL со схемой или <code>host:port:user:password</code> (без схемы используется HTTP). После закрепления прокси не меняется автоматически. Учётные данные шифруются и не отображаются в интерфейсе.</p>
+        <p className="m-0 text-[12.5px] text-muted">По одному прокси на строку: URL со схемой или <code>host:port:user:password</code> (без схемы используется SOCKS5). После закрепления прокси не меняется автоматически. Учётные данные шифруются и не отображаются в интерфейсе.</p>
         <textarea aria-label="Список прокси" value={content} onChange={event => setContent(event.target.value)} rows={8} placeholder={'socks5://user:password@host:port\nhost:port:user:password'} className="w-full px-3 py-2 rounded-lg border border-line text-[13px] font-mono outline-none focus:border-brand-400" />
         <FileUploadButton label="Выбрать TXT или CSV" onText={setContent} />
         {message && <div role="status" className="px-3 py-2.5 rounded-xl bg-gray-50 border border-line text-body text-[12.5px] font-semibold">{message}</div>}

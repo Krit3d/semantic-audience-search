@@ -21,7 +21,7 @@ raw_sessions/
 *.session
 *.session-journal
 proxies.txt
-прокси новые.txt
+прокси общие.txt
 .local-storage/
 dist/
 node_modules/
